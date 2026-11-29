@@ -1,0 +1,10 @@
+services:
+  bot:
+    container_name: brawlhub-bot-test
+    env_file:
+      - .env.test
+
+  web:
+    container_name: brawlhub-web-test
+    env_file:
+      - .env.test
