@@ -907,6 +907,32 @@ describe('verification hook', () => {
 
     expect(result).toEqual({ kind: 'ok', nickname: '[ABC] Alpha' });
   });
+
+  it('uses a freshly linked main without relisting the guild', async () => {
+    const db = new FakeDb({ settings: settingsRow(), links: [] });
+    const { client } = fakeClient(fakeGuild({ [USER_ID]: { nickname: 'Old' } }).guild);
+
+    const result = await syncNicknameAfterVerification(
+      client,
+      GUILD_ID,
+      USER_ID,
+      { playerName: 'Alpha', playerTag: TAG },
+      {
+        db: db.client,
+        knownMain: {
+          discordUserId: USER_ID,
+          playerId: PLAYER_ID,
+          tag: TAG,
+          name: 'Alpha',
+          isMain: true,
+          verifiedAt: '2026-11-30T00:00:00.000Z',
+        },
+      },
+    );
+
+    expect(result).toEqual({ kind: 'ok', nickname: '[ABC] Alpha' });
+    expect(db.calls.some((call) => call.table === 'rpc:list_guild_verified_links')).toBe(false);
+  });
 });
 
 describe('refreshGuildNicknames', () => {

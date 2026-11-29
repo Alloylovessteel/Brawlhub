@@ -20,6 +20,7 @@ export {
   deleteUserDataForDiscordUser,
   ensureBotProfileForDiscordUser,
   findVerifiedPlayerForDiscordUser,
+  findVerificationChallenge,
   getVerificationChallenge,
   linkPlayerManually,
   listGuildVerifiedLinks,
@@ -43,4 +44,5 @@ export type {
   CheckVerificationResult,
   StartVerificationResult,
   VerificationChallenge,
+  VerifiedMainSnapshot,
 } from './types.js';

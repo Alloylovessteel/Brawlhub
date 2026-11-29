@@ -55,6 +55,53 @@ const PLAYER_COLUMNS = [
   'profile_extra',
 ].join(', ');
 
+const ROLE_PAGE_SIZE = 500;
+const MAX_ROLE_PAGES = 40;
+
+interface PagedRoleQuery<T> extends PromiseLike<{ data: T[] | null; error: unknown }> {
+  order(column: string, options?: { readonly ascending?: boolean }): PagedRoleQuery<T>;
+  range(from: number, to: number): PagedRoleQuery<T>;
+}
+
+function roleRowKey(value: unknown, columns: readonly string[]): string {
+  const row = record(value) ?? {};
+  return JSON.stringify(columns.map((column) => row[column] ?? null));
+}
+
+function chunkRoleValues<T>(values: readonly T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < values.length; index += size) {
+    chunks.push([...values.slice(index, index + size)]);
+  }
+  return chunks;
+}
+
+/** PostgREST caps unbounded reads, so every role-automation read is paged. */
+async function readPagedRoleRows<T>(
+  context: string,
+  build: () => PagedRoleQuery<T>,
+  orderColumns: readonly string[],
+): Promise<T[]> {
+  const rows: T[] = [];
+  const seen = new Set<string>();
+  for (let page = 0; page < MAX_ROLE_PAGES; page += 1) {
+    const from = page * ROLE_PAGE_SIZE;
+    let query = build();
+    for (const column of orderColumns) query = query.order(column, { ascending: true });
+    const { data, error } = await query.range(from, from + ROLE_PAGE_SIZE - 1);
+    requireOk(error as { message?: string } | null | undefined, context);
+    const batch = Array.isArray(data) ? data : [];
+    for (const row of batch) {
+      const key = roleRowKey(row, orderColumns);
+      if (seen.has(key)) throw new Error(`${context}: repeated row across pages`);
+      seen.add(key);
+      rows.push(row);
+    }
+    if (batch.length < ROLE_PAGE_SIZE) return rows;
+  }
+  throw new Error(`${context}: page limit exceeded`);
+}
+
 /** Set by `reconcileAllConfiguredRoles` for the post-verification hook. */
 let cachedClient: Client | null = null;
 
@@ -324,16 +371,19 @@ async function loadAssignments(
   guildId: string,
   db: SupabaseClient,
 ): Promise<Map<string, Map<string, ActiveAssignment>>> {
-  const result = await db
-    .from('guild_role_assignments')
-    .select(
-      'guild_id, discord_user_id, discord_role_id, profile_id, player_id, source_kind, source_id',
-    )
-    .eq('guild_id', guildId)
-    .is('revoked_at', null);
-  requireOk(result.error, 'Read active role assignments');
+  const data = await readPagedRoleRows<unknown>(
+    'Read active role assignments',
+    () => db
+      .from('guild_role_assignments')
+      .select(
+        'guild_id, discord_user_id, discord_role_id, profile_id, player_id, source_kind, source_id, assigned_at',
+      )
+      .eq('guild_id', guildId)
+      .is('revoked_at', null) as unknown as PagedRoleQuery<unknown>,
+    ['guild_id', 'discord_user_id', 'discord_role_id', 'assigned_at'],
+  );
   const assignments = new Map<string, Map<string, ActiveAssignment>>();
-  for (const value of result.data ?? []) {
+  for (const value of data) {
     const assignment = parseAssignmentRow(value);
     if (assignment === null) continue;
     const byRole = assignments.get(assignment.discordUserId) ?? new Map<string, ActiveAssignment>();
@@ -405,16 +455,21 @@ async function loadProfiles(
   const ids = unique(discordUserIds);
   const profiles = new Map<string, string>();
   if (ids.length === 0) return profiles;
-  const result = await db
-    .from('profiles')
-    .select('id, discord_user_id')
-    .in('discord_user_id', ids);
-  requireOk(result.error, 'Read profiles for role assignments');
-  for (const value of result.data ?? []) {
-    const row = record(value);
-    const profileId = asString(row?.['id']);
-    const discordUserId = asString(row?.['discord_user_id']);
-    if (profileId !== null && discordUserId !== null) profiles.set(discordUserId, profileId);
+  for (const chunk of chunkRoleValues(ids, ROLE_PAGE_SIZE)) {
+    const data = await readPagedRoleRows<unknown>(
+      'Read profiles for role assignments',
+      () => db
+        .from('profiles')
+        .select('id, discord_user_id')
+        .in('discord_user_id', chunk) as unknown as PagedRoleQuery<unknown>,
+      ['id', 'discord_user_id'],
+    );
+    for (const value of data) {
+      const row = record(value);
+      const profileId = asString(row?.['id']);
+      const discordUserId = asString(row?.['discord_user_id']);
+      if (profileId !== null && discordUserId !== null) profiles.set(discordUserId, profileId);
+    }
   }
   return profiles;
 }
@@ -426,11 +481,19 @@ async function loadPlayers(
   const ids = unique(playerIds);
   const players = new Map<string, PlayerData>();
   if (ids.length === 0) return players;
-  const result = await db.from('players').select(PLAYER_COLUMNS).in('id', ids);
-  requireOk(result.error, 'Read official player fields for auto roles');
-  for (const value of result.data ?? []) {
-    const player = parsePlayerRow(value);
-    if (player !== null) players.set(player.id, player);
+  for (const chunk of chunkRoleValues(ids, ROLE_PAGE_SIZE)) {
+    const data = await readPagedRoleRows<unknown>(
+      'Read official player fields for auto roles',
+      () => db
+        .from('players')
+        .select(PLAYER_COLUMNS)
+        .in('id', chunk) as unknown as PagedRoleQuery<unknown>,
+      ['id'],
+    );
+    for (const value of data) {
+      const player = parsePlayerRow(value);
+      if (player !== null) players.set(player.id, player);
+    }
   }
   return players;
 }
@@ -639,6 +702,7 @@ async function writeAssignmentChanges(
 function preservedUnverifiedRoles(input: {
   readonly member: GuildMember;
   readonly context: ReconcileContext;
+  readonly addUnverifiedRoles?: boolean;
 }): DesiredRole[] {
   if (input.context.links.some((link) => link.discordUserId === input.member.id)) return [];
   return input.context.configs
@@ -646,7 +710,7 @@ function preservedUnverifiedRoles(input: {
       (config) =>
         config.kind === 'unverified' &&
         input.context.ledger.get(config.roleId) === 'unverified' &&
-        input.member.roles.cache.has(config.roleId),
+        (input.addUnverifiedRoles === true || input.member.roles.cache.has(config.roleId)),
     )
     .map((config) => ({
       kind: 'unverified' as const,
@@ -662,6 +726,7 @@ async function applyForMember(input: {
   readonly context: ReconcileContext;
   readonly db: SupabaseClient;
   readonly counts: MutableCounts;
+  readonly addUnverifiedRoles?: boolean;
 }): Promise<void> {
   const roles = new Map(input.desired?.roles ?? []);
   let effectiveDesired: DesiredAssignment | undefined = input.desired;
@@ -1354,14 +1419,11 @@ export async function reconcileAllConfiguredRoles(
   return totals;
 }
 
-/**
- * Lightweight post-verification hook for one Discord user. Pass a Discord
- * client explicitly, or rely on the client cached by `reconcileAllConfiguredRoles`.
- */
-export async function reconcileGuildRolesForPlayer(
+async function reconcileRolesForMember(
   guildId: string,
   discordUserId: string,
-  options: RoleAutomationOptions = {},
+  options: RoleAutomationOptions,
+  addUnverifiedRoles: boolean,
 ): Promise<MemberHookResult> {
   const parsedGuildId = requireGuildId(guildId);
   const userId = discordUserId.trim();
@@ -1384,10 +1446,12 @@ export async function reconcileGuildRolesForPlayer(
   if (context.configs.length === 0 || context.ledger.size === 0) {
     return { kind: 'not-configured', ...freshCounts() };
   }
-  if (!context.links.some((link) => link.discordUserId === userId)) {
+  if (
+    !addUnverifiedRoles &&
+    !context.links.some((link) => link.discordUserId === userId)
+  ) {
     return { kind: 'not-verified', ...freshCounts() };
   }
-  const desired = buildDesiredAssignments(context).get(userId);
   const member = await fetchMember(guild, userId);
   if (member === null) return { kind: 'not-member', ...freshCounts() };
 
@@ -1395,12 +1459,38 @@ export async function reconcileGuildRolesForPlayer(
   await applyForMember({
     guildId: parsedGuildId,
     member,
-    desired,
+    desired: addUnverifiedRoles ? undefined : buildDesiredAssignments(context).get(userId),
     context,
     db,
     counts,
+    addUnverifiedRoles,
   });
   return { kind: 'ok', ...counts };
+}
+
+/**
+ * Lightweight post-verification hook for one Discord user. Pass a Discord
+ * client explicitly, or rely on the client cached by `reconcileAllConfiguredRoles`.
+ */
+export async function reconcileGuildRolesForPlayer(
+  guildId: string,
+  discordUserId: string,
+  options: RoleAutomationOptions = {},
+): Promise<MemberHookResult> {
+  return reconcileRolesForMember(guildId, discordUserId, options, false);
+}
+
+/**
+ * Remove managed verified/stat/club roles and restore the unverified role
+ * immediately after staff unverify or self-delete. Unlike the verification
+ * hook, this path must work after the last link is already gone.
+ */
+export async function reconcileGuildRolesAfterUnverify(
+  guildId: string,
+  discordUserId: string,
+  options: RoleAutomationOptions = {},
+): Promise<MemberHookResult> {
+  return reconcileRolesForMember(guildId, discordUserId, options, true);
 }
 
 /** Human-readable list used by `/auto setup` help text. */

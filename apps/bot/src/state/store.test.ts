@@ -150,6 +150,17 @@ describe('persistent verification challenges (memory fallback)', () => {
     expect(active?.details.targetIconName).toBe('New Icon');
   });
 
+  it('fails closed when an active challenge has unusable details', async () => {
+    const invalid = challenge('YQPQ0Q2CL');
+    await createVerificationChallenge({
+      ...invalid,
+      details: { ...invalid.details, targetIconId: 0, targetIconName: '', targetIconUrl: '' },
+    });
+
+    expect(await readVerificationChallenge({ guildId: 'guild-1', discordUserId: 'actor-1' })).toBeNull();
+    expect(await readVerificationChallenge({ guildId: 'guild-1', discordUserId: 'actor-1' })).toBeNull();
+  });
+
   it('clears challenge details on terminal transitions', async () => {
     await createVerificationChallenge(challenge('YQPQ0Q2CL'));
     expect(

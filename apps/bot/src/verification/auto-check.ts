@@ -14,9 +14,12 @@ const logger = createLogger('bot/verification');
 const DEFAULT_INTERVAL_SECONDS = 60;
 const MIN_INTERVAL_SECONDS = 15;
 const MAX_INTERVAL_SECONDS = 3600;
-const DEFAULT_BATCH_SIZE = 10;
+// 300 pending challenges must complete inside the 30-minute icon TTL. At one
+// poll per minute, 50 per poll clears them in six polls; 500 allows operators
+// to opt into a single full sweep.
+const DEFAULT_BATCH_SIZE = 50;
 const MIN_BATCH_SIZE = 1;
-const MAX_BATCH_SIZE = 50;
+const MAX_BATCH_SIZE = 500;
 const INITIAL_DELAY_MS = 5_000;
 
 export interface VerificationAutoCheckSummary {
@@ -96,7 +99,7 @@ export function readAutoCheckIntervalSeconds(): number {
   );
 }
 
-/** Read the maximum official-API checks per poll (1..50, default 10). */
+/** Read the maximum official-API checks per poll (1..500, default 50). */
 export function readAutoCheckBatchSize(): number {
   return readBoundedInt(
     'VERIFICATION_AUTO_CHECK_BATCH_SIZE',
@@ -238,13 +241,17 @@ async function handleVerified(
     });
   }
 
+  // Undefined means a caller-supplied result predates the known-main hint;
+  // null means an alt was linked and the existing main must not be renamed.
+  if (result.verifiedMain === null) return;
+  const hint = { playerName: result.playerName, playerTag: result.playerTag };
   try {
-    const nickname = await (deps.syncNickname ?? syncNicknameAfterVerification)(
-      client,
-      record.guildId,
-      record.discordUserId,
-      { playerName: result.playerName, playerTag: result.playerTag },
-    );
+    const sync = deps.syncNickname ?? syncNicknameAfterVerification;
+    const nickname = result.verifiedMain === undefined
+      ? await sync(client, record.guildId, record.discordUserId, hint)
+      : await sync(client, record.guildId, record.discordUserId, hint, {
+          knownMain: result.verifiedMain,
+        });
     if (nickname.kind === 'ok') {
       logger.info('Automatic verification nickname synced', {
         guildId: record.guildId,

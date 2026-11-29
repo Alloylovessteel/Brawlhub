@@ -6,6 +6,7 @@ export {
   listAutoRoleRules,
   reconcileAllConfiguredRoles,
   reconcileGuildRoles,
+  reconcileGuildRolesAfterUnverify,
   reconcileGuildRolesForPlayer,
   registerGuildMemberAddUnverifiedRole,
   saveAutoRoleRule,

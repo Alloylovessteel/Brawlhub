@@ -25,8 +25,20 @@ const MAX_NICKNAME_PAGES = 100;
 const ACTIVE_GUILD_PAGE_SIZE = 1000;
 const MAX_ACTIVE_GUILD_PAGES = 100;
 
+/** A known freshly linked main account, used to avoid relisting the whole guild. */
+export interface KnownVerifiedMain {
+  readonly discordUserId: string;
+  readonly playerId: string;
+  readonly tag: string;
+  readonly name: string;
+  readonly isMain: boolean;
+  readonly verifiedAt?: string | null;
+}
+
 export interface NicknameServiceOptions {
   readonly db?: SupabaseClient;
+  /** Explicitly null when an alt was linked and the stored main is unchanged. */
+  readonly knownMain?: KnownVerifiedMain | null;
 }
 
 export interface GuildNicknameSettings {
@@ -319,11 +331,30 @@ export async function resolveVerifiedGuildMain(
   hint: NicknameHintInput = null,
   options: NicknameServiceOptions = {},
 ): Promise<RegisteredLinkView | null> {
-  const links = await listGuildVerifiedLinks(guildId, options);
-  const main = selectEligibleGuildMains(links).find(
-    (link) => link.discordUserId === discordUserId,
-  );
-  if (main === undefined) return null;
+  let main: RegisteredLinkView | null = null;
+  if (options.knownMain !== undefined) {
+    const known = options.knownMain;
+    if (known !== null && known.discordUserId !== discordUserId) {
+      logger.warn('Known verification main belonged to a different Discord user', { guildId });
+    } else if (known !== null) {
+      main = {
+        verificationId: `${known.playerId}:${known.tag}`,
+        playerId: known.playerId,
+        discordUserId: known.discordUserId,
+        discordUsername: null,
+        tag: known.tag,
+        name: known.name,
+        isMain: known.isMain,
+        method: 'api_snapshot',
+        verifiedAt: known.verifiedAt ?? '',
+      };
+    }
+  } else {
+    const links = await listGuildVerifiedLinks(guildId, options);
+    main =
+      selectEligibleGuildMains(links).find((link) => link.discordUserId === discordUserId) ?? null;
+  }
+  if (main === null) return null;
 
   const normalized = normalizeHint(hint);
   const storedName = normalizePlayerName(main.name);

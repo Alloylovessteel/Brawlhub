@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 type Row = Record<string, any>;
 
 interface Filter {
-  readonly kind: 'eq' | 'is' | 'in' | 'overlaps' | 'or' | 'gte';
+  readonly kind: 'eq' | 'is' | 'in' | 'overlaps' | 'or' | 'gt' | 'gte';
   readonly field: string | null;
   readonly value: unknown;
 }
@@ -94,6 +94,10 @@ function createClient() {
             const stored = row[filter.field!];
             return Array.isArray(stored) && stored.some((value) => values.includes(value));
           });
+        } else if (filter.kind === 'gt') {
+          rows = rows.filter((row) => String(row[filter.field!]) > String(filter.value));
+        } else if (filter.kind === 'gte') {
+          rows = rows.filter((row) => String(row[filter.field!]) >= String(filter.value));
         }
       }
       if (call.order !== null) {
@@ -142,6 +146,10 @@ function createClient() {
         call.filters.push({ kind: 'or', field: null, value });
         return builder;
       },
+      gt: (field: string, value: unknown) => {
+        call.filters.push({ kind: 'gt', field, value });
+        return builder;
+      },
       gte: (field: string, value: unknown) => {
         call.filters.push({ kind: 'gte', field, value });
         return builder;
@@ -182,6 +190,12 @@ function scopeCalls(): Array<{ name: string; args: Row }> {
 function snapshotPageCalls(): Array<{ name: string; args: Row }> {
   return state.rpc.mock.calls
     .filter((call) => call[0] === 'player_snapshot_page')
+    .map((call) => ({ name: call[0] as string, args: call[1] as Row }));
+}
+
+function clubSnapshotPageCalls(): Array<{ name: string; args: Row }> {
+  return state.rpc.mock.calls
+    .filter((call) => call[0] === 'club_snapshot_page')
     .map((call) => ({ name: call[0] as string, args: call[1] as Row }));
 }
 
@@ -269,10 +283,32 @@ describe('web scoped data reads', () => {
     expect(calls).toHaveLength(2);
     expect(calls[1]?.args['p_after']).toBe(lastId);
     expect(calls[1]?.args['p_current_only']).toBe(true);
-    const playersFilter = state.calls
-      .find((call) => call.table === 'players')
-      ?.filters.find((filter) => filter.kind === 'in' && filter.field === 'id');
-    expect((playersFilter?.value as string[])).toHaveLength(1001);
+    const idFilters = state.calls
+      .filter((call) => call.table === 'players')
+      .map((call) => call.filters.find((filter) => filter.kind === 'in' && filter.field === 'id'))
+      .filter((filter): filter is Filter => filter !== undefined);
+    expect(idFilters).toHaveLength(11);
+    expect(idFilters.every((filter) => (filter.value as string[]).length <= 100)).toBe(true);
+    expect(idFilters.flatMap((filter) => filter.value as string[])).toHaveLength(1001);
+  });
+
+  it('chunks admin profile lookups by referenced profile ids', async () => {
+    const { getAdminProfiles } = await import('./queries');
+    const profileIds = Array.from(
+      { length: 205 },
+      (_, index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    );
+
+    const result = await getAdminProfiles(profileIds);
+
+    expect(result.error).toBeNull();
+    const calls = state.calls.filter((call) => call.table === 'profiles');
+    const idFilters = calls.map((call) =>
+      call.filters.find((filter) => filter.kind === 'in' && filter.field === 'id'),
+    );
+    expect(calls).toHaveLength(3);
+    expect(idFilters.every((filter) => (filter?.value as string[]).length <= 100)).toBe(true);
+    expect(idFilters.flatMap((filter) => (filter?.value ?? []) as string[])).toHaveLength(205);
   });
 
   it('uses SQL-side historical scope for snapshots and RPC scope for battles', async () => {
@@ -328,6 +364,121 @@ describe('web scoped data reads', () => {
     expect(pages).toHaveLength(2);
     expect(pages[1]?.args['p_after_captured_at']).toBe(last.captured_at);
     expect(pages[1]?.args['p_after_id']).toBe(last.id);
+  });
+
+  it('pages more than 1000 club snapshots through the RPC with correct cursors and scope', async () => {
+    const { getAllClubSnapshots } = await import('./queries');
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-09T00:00:00.000Z'));
+    const since = '2026-01-08T00:00:00.000Z';
+    const snapshotRow = (index: number) => ({
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      club_id: CLUB_A,
+      sync_run_id: `run-${index}`,
+      captured_at: new Date(Date.parse('2026-01-01T00:00:00.000Z') + index * 60_000).toISOString(),
+      trophies: 1000 + index,
+      member_count: 300,
+      payload_hash: `hash-${index}`,
+    });
+    const firstPage = Array.from({ length: 1000 }, (_, index) => snapshotRow(index));
+    const last = firstPage[999]!;
+    const secondPage = [snapshotRow(1000)];
+    state.rpc.mockImplementation(async (name: string, args: Row) => {
+      if (name !== 'club_snapshot_page') return { data: [], error: null };
+      if (!Array.isArray(args['p_club_ids']) || args['p_club_ids'][0] !== CLUB_A) {
+        return { data: [], error: null };
+      }
+      if (args['p_after_captured_at'] === null) return { data: firstPage, error: null };
+      if (args['p_after_captured_at'] === last.captured_at && args['p_after_id'] === last.id) {
+        return { data: secondPage, error: null };
+      }
+      return { data: [], error: null };
+    });
+
+    try {
+      const result = await getAllClubSnapshots(1, { clubIds: [CLUB_A] });
+
+      expect(result.error).toBeNull();
+      expect(result.rows).toHaveLength(1001);
+      expect(result.rows[1000]?.trophies).toBe(2000);
+      expect(result.rows[1000]?.payload_hash).toBe('hash-1000');
+      const pages = clubSnapshotPageCalls();
+      expect(pages).toHaveLength(2);
+      expect(pages[0]?.args).toMatchObject({
+        p_club_ids: [CLUB_A],
+        p_since: since,
+        p_completed_only: false,
+        p_newest_first: false,
+        p_limit: 1000,
+        p_after_captured_at: null,
+        p_after_id: null,
+      });
+      expect(pages[1]?.args).toMatchObject({
+        p_club_ids: [CLUB_A],
+        p_since: since,
+        p_after_captured_at: last.captured_at,
+        p_after_id: last.id,
+      });
+      expect(state.calls.some((call) => call.table === 'club_snapshots')).toBe(false);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  }, 15_000);
+
+  it('discovers snapshot clubs and pages each club separately for an unrestricted read', async () => {
+    const { getAllClubSnapshots } = await import('./queries');
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-09T00:00:00.000Z'));
+    const since = '2026-01-08T00:00:00.000Z';
+    const snapshotRows: Record<string, Row> = {
+      [CLUB_A]: {
+        id: 'snapshot-a',
+        club_id: CLUB_A,
+        sync_run_id: 'run-a',
+        captured_at: '2026-01-08T01:00:00.000Z',
+        trophies: 100,
+        member_count: 300,
+        payload_hash: 'hash-a',
+      },
+      [CLUB_B]: {
+        id: 'snapshot-b',
+        club_id: CLUB_B,
+        sync_run_id: 'run-b',
+        captured_at: '2026-01-08T02:00:00.000Z',
+        trophies: 200,
+        member_count: 400,
+        payload_hash: 'hash-b',
+      },
+    };
+    state.tables['club_snapshots'] = [
+      { club_id: CLUB_A, captured_at: snapshotRows[CLUB_A]!['captured_at'] },
+      { club_id: CLUB_B, captured_at: snapshotRows[CLUB_B]!['captured_at'] },
+    ];
+    state.rpc.mockImplementation(async (name: string, args: Row) => {
+      if (name !== 'club_snapshot_page') return { data: [], error: null };
+      const clubId = Array.isArray(args['p_club_ids']) ? args['p_club_ids'][0] : null;
+      return { data: clubId === null || clubId === undefined ? [] : [snapshotRows[clubId] ?? {}], error: null };
+    });
+
+    try {
+      const result = await getAllClubSnapshots(1);
+
+      expect(result.error).toBeNull();
+      expect(result.rows.map((row) => row.club_id).sort()).toEqual([CLUB_A, CLUB_B].sort());
+      const pages = clubSnapshotPageCalls();
+      expect(pages.map((page) => page.args['p_club_ids'])).toEqual([[CLUB_A], [CLUB_B]]);
+      expect(pages.every((page) => page.args['p_since'] === since)).toBe(true);
+      expect(pages.every((page) => page.args['p_completed_only'] === false)).toBe(true);
+      expect(pages.every((page) => page.args['p_newest_first'] === false)).toBe(true);
+      const discovery = state.calls.filter((call) => call.table === 'club_snapshots');
+      expect(discovery).toHaveLength(1);
+      expect(discovery[0]).toMatchObject({ select: 'club_id', limit: 1000 });
+      expect(
+        discovery.every((call) =>
+          call.filters.every((filter) => filter.kind !== 'in' || (filter.value as string[]).length <= 100),
+        ),
+      ).toBe(true);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
 

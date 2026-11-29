@@ -64,6 +64,18 @@ function emptyResult<T>(error: string | null): QueryResult<T> {
   return { rows: [], count: 0, error };
 }
 
+// Supabase sends `.in()` filters in the request URL. UUIDs are long enough
+// that a few hundred ids can exceed the practical 8 KB request-line limit.
+const REST_IN_CHUNK_SIZE = 100;
+
+function chunkValues<T>(values: readonly T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < values.length; index += size) {
+    chunks.push([...values.slice(index, index + size)]);
+  }
+  return chunks;
+}
+
 type AnyRecord = Record<string, any>;
 
 function relationRecord(value: unknown): AnyRecord | undefined {
@@ -324,6 +336,87 @@ async function readPlayerSnapshotPages(
   };
 }
 
+function snapshotPageCursor(row: AnyRecord): { capturedAt: string; id: string } | null {
+  const capturedAt = typeof row?.['captured_at'] === 'string' ? row['captured_at'] : null;
+  const id = typeof row?.['id'] === 'string' ? row['id'] : null;
+  return capturedAt === null || id === null ? null : { capturedAt, id };
+}
+
+/**
+ * Enumerate clubs that actually have snapshots without reading the whole
+ * history. A keyset on club_id skips every remaining row of the last club seen,
+ * so each bounded request discovers new clubs instead of re-reading one club.
+ */
+async function getClubSnapshotScopeIds(
+  since: string | null,
+): Promise<{ ids: string[]; error: string | null }> {
+  const supabase = await createServerSupabaseClient();
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  let afterClubId: string | null = null;
+
+  for (let page = 0; page < WEB_SCOPE_MAX_PAGES; page += 1) {
+    let query = supabase
+      .from('club_snapshots')
+      .select('club_id')
+      .order('club_id', { ascending: true })
+      .limit(SNAPSHOT_PAGE_SIZE);
+    if (afterClubId !== null) query = query.gt('club_id', afterClubId);
+    if (since !== null) query = query.gte('captured_at', since);
+
+    const { data, error } = await query;
+    const message = errorText(error);
+    if (message !== null) return { ids: [], error: message };
+
+    const rows = Array.isArray(data) ? data : [];
+    let maxClubId: string | null = null;
+    for (const value of rows) {
+      const clubId = typeof value?.['club_id'] === 'string' ? value['club_id'] : null;
+      if (clubId === null) continue;
+      if (!seen.has(clubId)) {
+        seen.add(clubId);
+        ids.push(clubId);
+      }
+      if (maxClubId === null || clubId > maxClubId) maxClubId = clubId;
+    }
+    if (rows.length < SNAPSHOT_PAGE_SIZE || maxClubId === null) break;
+    if (maxClubId === afterClubId) break;
+    afterClubId = maxClubId;
+  }
+
+  return { ids, error: null };
+}
+
+/** Migration 0057 exposes `raw` instead of `payload_hash`; re-read only hashes. */
+async function hydrateClubSnapshotPayloadHashes(rows: ClubSnapshotRow[]): Promise<string | null> {
+  const missingIds = rows
+    .filter((row) => row.payload_hash === '')
+    .map((row) => row.id);
+  if (missingIds.length === 0) return null;
+
+  const supabase = await createServerSupabaseClient();
+  for (const chunk of chunkValues(missingIds, REST_IN_CHUNK_SIZE)) {
+    const { data, error } = await supabase
+      .from('club_snapshots')
+      .select('id, payload_hash')
+      .in('id', chunk);
+    const message = errorText(error);
+    if (message !== null) return message;
+
+    const hashes = new Map<string, string>();
+    for (const value of Array.isArray(data) ? data : []) {
+      const id = typeof value?.['id'] === 'string' ? value['id'] : null;
+      const hash = typeof value?.['payload_hash'] === 'string' ? value['payload_hash'] : null;
+      if (id !== null && hash !== null) hashes.set(id, hash);
+    }
+    for (const row of rows) {
+      const hash = hashes.get(row.id);
+      if (hash !== undefined) row.payload_hash = hash;
+    }
+  }
+  return null;
+}
+
 export async function getPlayers(input: {
   search?: string;
   clubId?: string;
@@ -354,26 +447,52 @@ export async function getPlayers(input: {
     playerIds = scoped.ids;
   }
 
-  let query = supabase
-    .from('players')
-    .select(
-      'id, tag, name, trophies, highest_trophies, exp_level, power_points, victories, solo_victories, team_victories, last_synced_at, created_at, updated_at',
-      { count: 'exact' },
-    )
-    .order('trophies', { ascending: false, nullsFirst: false });
-  if (playerIds !== undefined) query = query.in('id', playerIds);
-
+  const playerColumns =
+    'id, tag, name, trophies, highest_trophies, exp_level, power_points, victories, solo_victories, team_victories, last_synced_at, created_at, updated_at';
   const search = parseSearch(input.search);
-  if (search.length > 0) {
-    const escaped = escapeIlike(search);
-    query = query.or(`name.ilike.%${escaped}%,tag.ilike.%${escaped}%`);
+  const escaped = search.length > 0 ? escapeIlike(search) : null;
+  const offset = (page - 1) * pageSize;
+  const lastNeeded = offset + pageSize - 1;
+
+  const buildQuery = (ids?: readonly string[]) => {
+    let query = supabase
+      .from('players')
+      .select(playerColumns, { count: 'exact' })
+      .order('trophies', { ascending: false, nullsFirst: false });
+    if (ids !== undefined) query = query.in('id', [...ids]);
+    if (escaped !== null) {
+      query = query.or(`name.ilike.%${escaped}%,tag.ilike.%${escaped}%`);
+    }
+    return query;
+  };
+
+  if (playerIds === undefined) {
+    const { data, count, error } = await buildQuery().range(offset, lastNeeded);
+    return {
+      rows: (data ?? []) as PlayerRow[],
+      count: count ?? 0,
+      error: errorText(error),
+    };
   }
 
-  const { data, count, error } = await query.range((page - 1) * pageSize, page * pageSize - 1);
+  const rows: PlayerRow[] = [];
+  let count = 0;
+  for (const chunk of chunkValues(playerIds, REST_IN_CHUNK_SIZE)) {
+    const { data, count: chunkCount, error } = await buildQuery(chunk).range(0, Math.min(lastNeeded, 999));
+    if (errorText(error) !== null) return emptyResult(errorText(error));
+    rows.push(...((data ?? []) as PlayerRow[]));
+    count += chunkCount ?? 0;
+  }
+  rows.sort((left, right) => {
+    const leftTrophies = left.trophies ?? Number.NEGATIVE_INFINITY;
+    const rightTrophies = right.trophies ?? Number.NEGATIVE_INFINITY;
+    if (leftTrophies !== rightTrophies) return rightTrophies - leftTrophies;
+    return left.id.localeCompare(right.id);
+  });
   return {
-    rows: (data ?? []) as PlayerRow[],
-    count: count ?? 0,
-    error: errorText(error),
+    rows: rows.slice(offset, offset + pageSize),
+    count,
+    error: null,
   };
 }
 
@@ -663,8 +782,25 @@ export async function getUserRoles(): Promise<QueryResult<UserRoleRow>> {
   return { rows: (data ?? []) as UserRoleRow[], count: data?.length ?? 0, error: errorText(error) };
 }
 
-export async function getAdminProfiles(): Promise<QueryResult<AdminProfileRow>> {
+export async function getAdminProfiles(
+  profileIds?: readonly string[],
+): Promise<QueryResult<AdminProfileRow>> {
   const supabase = await createServerSupabaseClient();
+  if (profileIds !== undefined) {
+    const ids = [...new Set(profileIds.map(parseUuid).filter((id): id is string => id !== null))];
+    const rows: AdminProfileRow[] = [];
+    for (const chunk of chunkValues(ids, REST_IN_CHUNK_SIZE)) {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('id, discord_user_id, username')
+        .in('id', chunk);
+      const message = errorText(error);
+      if (message !== null) return emptyResult(message);
+      rows.push(...((data ?? []) as AdminProfileRow[]));
+    }
+    return { rows, count: rows.length, error: null };
+  }
+
   const { data, error } = await supabase
     .from('profiles')
     .select('id, discord_user_id, username')
@@ -720,17 +856,68 @@ export async function getAllClubSnapshots(
   options: { clubIds?: readonly string[] } = {},
 ): Promise<QueryResult<ClubSnapshotRow>> {
   if (scopeEmpty(options.clubIds)) return emptyResult(null);
-  const supabase = await createServerSupabaseClient();
-  let query = supabase
-    .from('club_snapshots')
-    .select('id, club_id, sync_run_id, captured_at, trophies, member_count, payload_hash')
-    .order('captured_at', { ascending: true });
-  if (options.clubIds !== undefined) query = query.in('club_id', [...options.clubIds]);
-  if (days !== undefined) {
-    query = query.gte('captured_at', new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString());
+  const since = days === undefined
+    ? null
+    : new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+  const scope = options.clubIds === undefined
+    ? await getClubSnapshotScopeIds(since)
+    : { ids: [...new Set(options.clubIds)], error: null };
+  if (scope.error !== null) return emptyResult(scope.error);
+
+  const db = createTrustedClient();
+  const rows: ClubSnapshotRow[] = [];
+  const seen = new Set<string>();
+
+  for (const clubId of scope.ids) {
+    let afterCapturedAt: string | null = null;
+    let afterId: string | null = null;
+
+    for (let page = 0; page < WEB_SCOPE_MAX_PAGES; page += 1) {
+      const { data, error } = await db.rpc('club_snapshot_page', {
+        p_club_ids: [clubId],
+        p_since: since,
+        p_completed_only: false,
+        p_newest_first: false,
+        p_limit: SNAPSHOT_PAGE_SIZE,
+        p_after_captured_at: afterCapturedAt,
+        p_after_id: afterId,
+      });
+      if (error !== null && error !== undefined) {
+        return emptyResult(errorText(error) ?? 'Club snapshot page read failed');
+      }
+
+      const pageRows = Array.isArray(data) ? data : [];
+      for (const value of pageRows) {
+        const row = value as AnyRecord;
+        const id = typeof row?.['id'] === 'string' ? row['id'] : null;
+        const rowClubId = typeof row?.['club_id'] === 'string' ? row['club_id'] : clubId;
+        const syncRunId = typeof row?.['sync_run_id'] === 'string' ? row['sync_run_id'] : null;
+        const capturedAt = typeof row?.['captured_at'] === 'string' ? row['captured_at'] : null;
+        if (id === null || syncRunId === null || capturedAt === null || seen.has(id)) continue;
+        seen.add(id);
+        rows.push({
+          id,
+          club_id: rowClubId,
+          sync_run_id: syncRunId,
+          captured_at: capturedAt,
+          trophies: typeof row['trophies'] === 'number' ? row['trophies'] : null,
+          member_count: typeof row['member_count'] === 'number' ? row['member_count'] : null,
+          payload_hash: typeof row['payload_hash'] === 'string' ? row['payload_hash'] : '',
+        });
+      }
+
+      if (pageRows.length < SNAPSHOT_PAGE_SIZE) break;
+      const cursor = snapshotPageCursor(pageRows[pageRows.length - 1] as AnyRecord);
+      if (cursor === null) break;
+      if (cursor.capturedAt === afterCapturedAt && cursor.id === afterId) break;
+      afterCapturedAt = cursor.capturedAt;
+      afterId = cursor.id;
+    }
   }
-  const { data, count, error } = await query;
-  return { rows: (data ?? []) as ClubSnapshotRow[], count: count ?? 0, error: errorText(error) };
+
+  const hashError = await hydrateClubSnapshotPayloadHashes(rows);
+  if (hashError !== null) return emptyResult(hashError);
+  return { rows, count: rows.length, error: null };
 }
 
 export async function getAllPlayerSnapshots(

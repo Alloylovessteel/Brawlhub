@@ -319,6 +319,41 @@ describe('runVerificationAutoCheck', () => {
     ).toEqual(['user-oldest', 'user-second', 'user-newest', 'user-oldest']);
   });
 
+  it('checks all 300 pending challenges within six polls', async () => {
+    const { client } = fakeClient();
+    mocks.listChallenges.mockResolvedValue(
+      Array.from({ length: 300 }, (_, index) =>
+        makeRecord({
+          targetTag: String(index + 1).padStart(8, '0'),
+          discordUserId: String(index + 1).padStart(18, '0'),
+        }),
+      ),
+    );
+    mocks.checkVerification.mockResolvedValue(pendingResult());
+    const deps = {
+      now: () => NOW,
+      batchSize: 50,
+      notifyUser: mocks.notifyUser,
+      loadUsername: mocks.loadUsername,
+      notifyOperator: mocks.notifyOperator,
+      reconcileRoles: mocks.reconcileRoles,
+      syncNickname: mocks.syncNickname,
+    };
+
+    let checked = 0;
+    for (let poll = 0; poll < 6; poll += 1) {
+      const summary = await runVerificationAutoCheck(client, deps);
+      expect(summary.candidates).toBe(300);
+      checked += summary.checked;
+    }
+
+    expect(checked).toBe(300);
+    const checkedUsers = mocks.checkVerification.mock.calls.map(
+      ([input]) => (input as { discordUserId: string }).discordUserId,
+    );
+    expect(new Set(checkedUsers).size).toBe(300);
+  });
+
   it('sends the automatic DM with mentions disabled', async () => {
     const { client, send } = fakeClient();
 

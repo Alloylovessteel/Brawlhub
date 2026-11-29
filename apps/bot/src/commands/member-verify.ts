@@ -7,8 +7,10 @@ import { createLogger } from '@brawlhub/logging';
 import {
   cancelVerification,
   checkVerification,
+  findVerificationChallenge,
   getVerificationChallenge,
   startVerification,
+  type VerifiedMainSnapshot,
 } from '../verification/index.js';
 import { checkBotRateLimit } from '../discord/rate-limit.js';
 import {
@@ -98,16 +100,28 @@ async function reconcileRolesAfterVerification(
 
 async function syncNicknameAfterVerificationForInteraction(
   interaction: ChatInputCommandInteraction,
-  hint: { readonly playerName: string; readonly playerTag: string },
+  hint: {
+    readonly playerName: string;
+    readonly playerTag: string;
+    readonly verifiedMain?: VerifiedMainSnapshot | null | undefined;
+  },
 ): Promise<void> {
-  if (interaction.guildId === null) return;
+  if (interaction.guildId === null || hint.verifiedMain === null) return;
   try {
-    const result = await syncNicknameAfterVerification(
-      interaction.client,
-      interaction.guildId,
-      interaction.user.id,
-      hint,
-    );
+    const result = hint.verifiedMain === undefined
+      ? await syncNicknameAfterVerification(
+          interaction.client,
+          interaction.guildId,
+          interaction.user.id,
+          hint,
+        )
+      : await syncNicknameAfterVerification(
+          interaction.client,
+          interaction.guildId,
+          interaction.user.id,
+          hint,
+          { knownMain: hint.verifiedMain },
+        );
     if (result.kind === 'ok') {
       logger.info('Post-verification nickname synced', {
         guildId: interaction.guildId,
@@ -320,6 +334,7 @@ async function handleCheck(interaction: ChatInputCommandInteraction): Promise<vo
   await syncNicknameAfterVerificationForInteraction(interaction, {
     playerName: result.playerName,
     playerTag: result.playerTag,
+    verifiedMain: result.verifiedMain,
   });
 }
 
@@ -345,7 +360,7 @@ async function handleCancel(interaction: ChatInputCommandInteraction): Promise<v
 }
 
 async function handleStatus(interaction: ChatInputCommandInteraction): Promise<void> {
-  const challenge = getVerificationChallenge({
+  const challenge = await findVerificationChallenge({
     discordUserId: interaction.user.id,
     guildId: interaction.guildId,
   });

@@ -18,7 +18,10 @@ import type { CommandComponentInteraction } from '../discord/interactions.js';
 import { getInteractionMemberRoleIds } from '../discord/permissions.js';
 import { refreshGuildNicknameAfterLinkChange } from '../nickname-sync/service.js';
 import { notifyVerificationCompleted } from '../operator-notifier.js';
-import { reconcileGuildRolesForPlayer } from '../role-automation/index.js';
+import {
+  reconcileGuildRolesAfterUnverify,
+  reconcileGuildRolesForPlayer,
+} from '../role-automation/index.js';
 import {
   linkPlayerManually,
   listGuildVerifiedLinks,
@@ -78,6 +81,38 @@ async function reconcileRolesAfterStaffLink(
     logger.warn('Staff-link auto role reconciliation failed', {
       guildId: interaction.guildId,
       discordUserId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+async function reconcileRolesAfterUnverify(
+  interaction: ChatInputCommandInteraction | CommandComponentInteraction,
+  discordUserId: string,
+  source: string,
+): Promise<void> {
+  if (interaction.guildId === null) return;
+  try {
+    const result = await reconcileGuildRolesAfterUnverify(
+      interaction.guildId,
+      discordUserId,
+      { client: interaction.client },
+    );
+    if (result.kind === 'ok' && (result.rolesAdded > 0 || result.rolesRemoved > 0)) {
+      logger.info('Unverify auto roles reconciled', {
+        guildId: interaction.guildId,
+        discordUserId,
+        source,
+        rolesAdded: result.rolesAdded,
+        rolesRemoved: result.rolesRemoved,
+      });
+    }
+  } catch (error) {
+    // A successful revoke must not be reported as failed because of roles.
+    logger.warn('Unverify auto role reconciliation failed', {
+      guildId: interaction.guildId,
+      discordUserId,
+      source,
       error: error instanceof Error ? error.message : String(error),
     });
   }
@@ -381,6 +416,7 @@ export async function handleUnverifyOneComponent(interaction: CommandComponentIn
       guildId: pending.guildId,
       details: { discordUserId: pending.discordUserId, tag: pending.tag },
     });
+    await reconcileRolesAfterUnverify(interaction, pending.discordUserId, 'unverify-one');
     await interaction.editReply({
       content: `Revoked #${pending.tag} from <@${pending.discordUserId}>.${result.promoted ? ' Another account was promoted to main.' : ''}`,
       components: [],
@@ -449,6 +485,7 @@ export async function handleUnverifyAllComponent(interaction: CommandComponentIn
       guildId: pending.guildId,
       details: { revoked: result.revoked },
     });
+    await reconcileRolesAfterUnverify(interaction, pending.discordUserId, 'unverify-all');
     await interaction.editReply({
       content: `Revoked ${result.revoked} link(s) from <@${pending.discordUserId}>.`,
       components: [],

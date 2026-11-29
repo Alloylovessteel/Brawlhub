@@ -204,6 +204,55 @@ function challengeKey(key: VerificationChallengeKey): string {
   return JSON.stringify([key.guildId, key.discordUserId, key.targetTag]);
 }
 
+// PostgREST silently truncates unbounded reads. Persistent state must stay
+// bounded even when a guild has hundreds of active verification challenges.
+const PERSISTENT_STATE_PAGE_SIZE = 500;
+const MAX_PERSISTENT_STATE_PAGES = 40;
+
+interface PagedStateQuery<T> extends PromiseLike<{ data: T[] | null; error: unknown }> {
+  order(column: string, options?: { readonly ascending?: boolean }): PagedStateQuery<T>;
+  range(from: number, to: number): PagedStateQuery<T>;
+}
+
+function stateRowKey(value: unknown, columns: readonly string[]): string {
+  const row = value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+  return JSON.stringify(columns.map((column) => row[column] ?? null));
+}
+
+function chunkStateValues<T>(values: readonly T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < values.length; index += size) {
+    chunks.push([...values.slice(index, index + size)]);
+  }
+  return chunks;
+}
+
+/** Read all rows in deterministic pages, failing closed on repeated keys. */
+async function readPagedStateRows<T>(
+  context: string,
+  build: () => PagedStateQuery<T>,
+  orderColumns: readonly string[],
+): Promise<T[]> {
+  const rows: T[] = [];
+  const seen = new Set<string>();
+  for (let page = 0; page < MAX_PERSISTENT_STATE_PAGES; page += 1) {
+    const from = page * PERSISTENT_STATE_PAGE_SIZE;
+    let query = build();
+    for (const column of orderColumns) query = query.order(column, { ascending: true });
+    const { data, error } = await query.range(from, from + PERSISTENT_STATE_PAGE_SIZE - 1);
+    requireOk(error, context);
+    const batch = Array.isArray(data) ? data : [];
+    for (const row of batch) {
+      const key = stateRowKey(row, orderColumns);
+      if (seen.has(key)) throw new Error(`${context}: repeated row across pages`);
+      seen.add(key);
+      rows.push(row);
+    }
+    if (batch.length < PERSISTENT_STATE_PAGE_SIZE) return rows;
+  }
+  throw new Error(`${context}: page limit exceeded`);
+}
+
 function leaseKey(key: RuntimeLeaseIdentity): string {
   return JSON.stringify([key.leaseKind, key.scope]);
 }
@@ -473,12 +522,19 @@ export async function listPersistentSessions(
     );
   }
 
-  let query = db.from('guild_interaction_sessions').select('*').gt('expires_at', iso(Date.now()));
-  if (filter.command !== undefined) query = query.eq('command', filter.command);
-  if (filter.guildId !== undefined) query = query.eq('guild_id', filter.guildId);
-  const { data, error } = await query;
-  requireOk(error, 'List interaction sessions');
-  if (!Array.isArray(data)) return [];
+  const data = await readPagedStateRows<unknown>(
+    'List interaction sessions',
+    () => {
+      let query = db
+        .from('guild_interaction_sessions')
+        .select('*')
+        .gt('expires_at', iso(Date.now()));
+      if (filter.command !== undefined) query = query.eq('command', filter.command);
+      if (filter.guildId !== undefined) query = query.eq('guild_id', filter.guildId);
+      return query as unknown as PagedStateQuery<unknown>;
+    },
+    ['guild_id', 'command', 'actor_discord_user_id', 'nonce'],
+  );
   return data.map(parseSessionRow).filter((row): row is PersistentSession => row !== null);
 }
 
@@ -542,12 +598,14 @@ export async function listPersistentReplays(): Promise<PersistentReplay[]> {
   if (db === null) {
     return [...replays.values()].filter((replay) => replay.expiresAt > Date.now());
   }
-  const { data, error } = await db
-    .from('guild_interaction_replays')
-    .select('*')
-    .gt('expires_at', iso(Date.now()));
-  requireOk(error, 'List interaction replays');
-  if (!Array.isArray(data)) return [];
+  const data = await readPagedStateRows<unknown>(
+    'List interaction replays',
+    () => db
+      .from('guild_interaction_replays')
+      .select('*')
+      .gt('expires_at', iso(Date.now())) as unknown as PagedStateQuery<unknown>,
+    ['guild_id', 'actor_discord_user_id', 'nonce', 'action_key'],
+  );
   return data.flatMap((value): PersistentReplay[] => {
     if (value === null || typeof value !== 'object') return [];
     const row = value as Record<string, unknown>;
@@ -583,8 +641,20 @@ interface ChallengeRow {
   readonly updated_at: string;
 }
 
+function hasValidChallengeDetails(details: VerificationChallengeDetails): boolean {
+  return (
+    details.profileId.length > 0 &&
+    details.playerName.length > 0 &&
+    details.startingIconId > 0 &&
+    details.targetIconId > 0 &&
+    details.targetIconName.length > 0 &&
+    details.targetIconUrl.length > 0
+  );
+}
+
 function parseChallengeRow(value: unknown, details: VerificationChallengeDetails): VerificationChallengeRecord | null {
   if (value === null || typeof value !== 'object') return null;
+  if (!hasValidChallengeDetails(details)) return null;
   const row = value as Partial<ChallengeRow>;
   if (
     typeof row.guild_id !== 'string' ||
@@ -639,16 +709,8 @@ function defaultDetails(): VerificationChallengeDetails {
   };
 }
 
-async function readChallengeDetails(key: VerificationChallengeKey): Promise<VerificationChallengeDetails> {
-  const session = await readPersistentSession({
-    guildId: key.guildId,
-    command: CHALLENGE_DETAILS_COMMAND,
-    actorDiscordUserId: key.discordUserId,
-    nonce: key.targetTag,
-  });
-  const payload = session?.payload;
-  if (payload === undefined) return defaultDetails();
-  const details = payload.details;
+function parseChallengeDetails(payload: StatePayload | undefined): VerificationChallengeDetails {
+  const details = payload?.details;
   if (details === null || typeof details !== 'object') return defaultDetails();
   const raw = details as Record<string, unknown>;
   return {
@@ -659,6 +721,65 @@ async function readChallengeDetails(key: VerificationChallengeKey): Promise<Veri
     targetIconName: typeof raw.targetIconName === 'string' ? raw.targetIconName : '',
     targetIconUrl: typeof raw.targetIconUrl === 'string' ? raw.targetIconUrl : '',
   };
+}
+
+async function readChallengeDetails(key: VerificationChallengeKey): Promise<VerificationChallengeDetails> {
+  const session = await readPersistentSession({
+    guildId: key.guildId,
+    command: CHALLENGE_DETAILS_COMMAND,
+    actorDiscordUserId: key.discordUserId,
+    nonce: key.targetTag,
+  });
+  return parseChallengeDetails(session?.payload);
+}
+
+/**
+ * Hydrate all challenge details in a small number of paged queries. The old
+ * per-row lookup made an auto-check poll issue 300+ REST reads once a guild had
+ * 300 active challenges.
+ */
+async function readChallengeDetailsMap(rows: readonly unknown[]): Promise<Map<string, VerificationChallengeDetails>> {
+  const details = new Map<string, VerificationChallengeDetails>();
+  const keys: VerificationChallengeKey[] = [];
+  for (const value of rows) {
+    const row = value !== null && typeof value === 'object' ? (value as Partial<ChallengeRow>) : {};
+    if (typeof row.guild_id !== 'string' || typeof row.discord_user_id !== 'string' || typeof row.target_tag !== 'string') continue;
+    keys.push({
+      guildId: row.guild_id,
+      discordUserId: row.discord_user_id,
+      targetTag: row.target_tag,
+    });
+  }
+  if (keys.length === 0) return details;
+
+  const db = getClient();
+  if (db === null) {
+    for (const key of keys) details.set(challengeKey(key), await readChallengeDetails(key));
+    return details;
+  }
+
+  const nonces = [...new Set(keys.map((key) => key.targetTag))];
+  for (const chunk of chunkStateValues(nonces, PERSISTENT_STATE_PAGE_SIZE)) {
+    const sessionRows = await readPagedStateRows<unknown>(
+      'Read challenge details',
+      () => db
+        .from('guild_interaction_sessions')
+        .select('*')
+        .eq('command', CHALLENGE_DETAILS_COMMAND)
+        .in('nonce', chunk)
+        .gt('expires_at', iso(Date.now())) as unknown as PagedStateQuery<unknown>,
+      ['guild_id', 'command', 'actor_discord_user_id', 'nonce'],
+    );
+    for (const value of sessionRows) {
+      const session = parseSessionRow(value);
+      if (session === null || session.command !== CHALLENGE_DETAILS_COMMAND) continue;
+      details.set(
+        sessionKey(session),
+        parseChallengeDetails(session.payload),
+      );
+    }
+  }
+  return details;
 }
 
 /**
@@ -748,7 +869,10 @@ export async function readVerificationChallenge(
         (key.targetTag === undefined || item.targetTag === key.targetTag),
     );
     if (local === undefined) return null;
-    if (local.expiresAt <= Date.now()) return local;
+    if (local.expiresAt <= Date.now() || !hasValidChallengeDetails(local.details)) {
+      challenges.delete(challengeKey(local));
+      return null;
+    }
     return local;
   }
 
@@ -772,7 +896,21 @@ export async function readVerificationChallenge(
     discordUserId: key.discordUserId,
     targetTag,
   });
-  return parseChallengeRow(data, details);
+  const parsed = parseChallengeRow(data, details);
+  if (
+    parsed === null &&
+    row.status === 'active' &&
+    typeof row.expires_at === 'string' &&
+    epoch(row.expires_at) > Date.now()
+  ) {
+    // An active row without usable details can never be satisfied. Fail closed
+    // instead of showing target icon `0` and wasting the full TTL.
+    await markVerificationChallenge(
+      { guildId: key.guildId, discordUserId: key.discordUserId, targetTag },
+      'expired',
+    );
+  }
+  return parsed;
 }
 
 export async function listVerificationChallenges(
@@ -788,23 +926,48 @@ export async function listVerificationChallenges(
     );
   }
 
-  let query = db.from('verification_challenges').select('*').eq('status', 'active');
-  if (key.guildId !== undefined) query = query.eq('guild_id', key.guildId);
-  if (key.discordUserId !== undefined) query = query.eq('discord_user_id', key.discordUserId);
-  const { data, error } = await query;
-  requireOk(error, 'List verification challenges');
-  if (!Array.isArray(data)) return [];
+  const data = await readPagedStateRows<unknown>(
+    'List verification challenges',
+    () => {
+      let query = db.from('verification_challenges').select('*').eq('status', 'active');
+      if (key.guildId !== undefined) query = query.eq('guild_id', key.guildId);
+      if (key.discordUserId !== undefined) query = query.eq('discord_user_id', key.discordUserId);
+      return query as unknown as PagedStateQuery<unknown>;
+    },
+    ['guild_id', 'discord_user_id', 'target_tag'],
+  );
+  const detailsByKey = await readChallengeDetailsMap(data);
   const results: VerificationChallengeRecord[] = [];
   for (const value of data) {
-    const row = value as Partial<ChallengeRow>;
-    if (typeof row.target_tag !== 'string') continue;
-    const details = await readChallengeDetails({
+    const row = value !== null && typeof value === 'object' ? (value as Partial<ChallengeRow>) : {};
+    const detailsKey = sessionKey({
       guildId: String(row.guild_id),
-      discordUserId: String(row.discord_user_id),
-      targetTag: row.target_tag,
+      command: CHALLENGE_DETAILS_COMMAND,
+      actorDiscordUserId: String(row.discord_user_id),
+      nonce: String(row.target_tag),
     });
-    const parsed = parseChallengeRow(value, details);
-    if (parsed !== null) results.push(parsed);
+    const parsed = parseChallengeRow(value, detailsByKey.get(detailsKey) ?? defaultDetails());
+    if (parsed !== null) {
+      results.push(parsed);
+      continue;
+    }
+    if (
+      row.status === 'active' &&
+      typeof row.expires_at === 'string' &&
+      typeof row.guild_id === 'string' &&
+      typeof row.discord_user_id === 'string' &&
+      typeof row.target_tag === 'string' &&
+      epoch(row.expires_at) > Date.now()
+    ) {
+      await markVerificationChallenge(
+        {
+          guildId: row.guild_id,
+          discordUserId: row.discord_user_id,
+          targetTag: row.target_tag,
+        },
+        'expired',
+      );
+    }
   }
   return results;
 }

@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
     }),
   ),
   getVerificationChallenge: vi.fn(() => challenge),
+  findVerificationChallenge: vi.fn(async () => challenge),
   checkBotRateLimit: vi.fn(() => ({ allowed: true, retryAfterSeconds: 0 })),
   notifyVerificationCompleted: vi.fn(async () => undefined),
   notifyVerificationFailed: vi.fn(async () => undefined),
@@ -55,6 +56,7 @@ vi.mock('../verification/index.js', () => ({
   checkVerification: mocks.checkVerification,
   cancelVerification: mocks.cancelVerification,
   getVerificationChallenge: mocks.getVerificationChallenge,
+  findVerificationChallenge: mocks.findVerificationChallenge,
 }));
 vi.mock('../discord/rate-limit.js', () => ({ checkBotRateLimit: mocks.checkBotRateLimit }));
 vi.mock('../operator-notifier.js', () => ({
@@ -146,7 +148,7 @@ describe('member verification guild scoping', () => {
   it('reads challenge status with the invoking guild id', async () => {
     await handleMemberVerify(interactionFor('status'));
 
-    expect(mocks.getVerificationChallenge).toHaveBeenCalledWith({
+    expect(mocks.findVerificationChallenge).toHaveBeenCalledWith({
       discordUserId: 'user-1',
       guildId: 'guild-1',
     });

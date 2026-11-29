@@ -179,6 +179,37 @@ describe('startVerification active challenge handling', () => {
     expect(mocks.pickIcon).toHaveBeenCalledTimes(1);
   });
 
+  it('serializes parallel start clicks so the same tag keeps one required icon', async () => {
+    const [first, second] = await Promise.all([
+      startVerification({ discordUserId: DISCORD_USER_ID, tagInput: `#${TAG}` }),
+      startVerification({ discordUserId: DISCORD_USER_ID, tagInput: TAG.toLowerCase() }),
+    ]);
+
+    expect(first.ok).toBe(true);
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(second.reused).toBe(true);
+    expect(second.challenge.targetIconId).toBe(TARGET_ICON.id);
+    expect(mocks.getPlayer).toHaveBeenCalledTimes(1);
+    expect(mocks.pickIcon).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns the existing challenge when parallel starts use different tags', async () => {
+    const [first, second] = await Promise.all([
+      startVerification({ discordUserId: DISCORD_USER_ID, tagInput: `#${TAG}` }),
+      startVerification({ discordUserId: DISCORD_USER_ID, tagInput: '#2U8G9' }),
+    ]);
+
+    expect(first.ok).toBe(true);
+    expect(second).toMatchObject({
+      ok: false,
+      code: 'active-challenge',
+      challenge: { playerTag: TAG },
+    });
+    expect(mocks.getPlayer).toHaveBeenCalledTimes(1);
+    expect(mocks.pickIcon).toHaveBeenCalledTimes(1);
+  });
+
   it('only asks for icons belonging to brawlers the player owns', async () => {
     const result = await startVerification({
       discordUserId: DISCORD_USER_ID,
@@ -357,6 +388,27 @@ describe('startVerification active challenge handling', () => {
       player_id: 'player-1',
       is_main: false,
     });
+  });
+
+  it('serializes parallel checks so a verified link is inserted only once', async () => {
+    expect((await startVerification({
+      discordUserId: DISCORD_USER_ID,
+      tagInput: `#${TAG}`,
+    })).ok).toBe(true);
+    mocks.getPlayer.mockResolvedValue({
+      name: 'Alpha',
+      trophies: 100,
+      icon: { id: TARGET_ICON.id },
+    });
+
+    const results = await Promise.all([
+      checkVerification({ discordUserId: DISCORD_USER_ID }),
+      checkVerification({ discordUserId: DISCORD_USER_ID }),
+    ]);
+
+    expect(results.filter((result) => result.ok && result.status === 'verified')).toHaveLength(1);
+    expect(results.filter((result) => !result.ok && result.code === 'no-challenge')).toHaveLength(1);
+    expect(mocks.insertedVerifications).toHaveLength(1);
   });
 
   it('retries as an alt when a concurrent verification claims the main slot', async () => {

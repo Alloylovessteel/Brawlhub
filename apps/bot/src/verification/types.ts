@@ -32,6 +32,16 @@ export type StartVerificationResult =
   | { readonly ok: false; readonly code: 'api-unavailable'; readonly message: string }
   | { readonly ok: false; readonly code: 'icon-unavailable'; readonly message: string };
 
+/** The freshly linked main account, when verification just selected one. */
+export interface VerifiedMainSnapshot {
+  readonly discordUserId: string;
+  readonly playerId: string;
+  readonly tag: string;
+  readonly name: string;
+  readonly isMain: boolean;
+  readonly verifiedAt?: string;
+}
+
 export type CheckVerificationResult =
   | {
       readonly ok: true;
@@ -43,6 +53,8 @@ export type CheckVerificationResult =
       readonly targetIconName: string;
       readonly targetIconUrl: string;
       readonly currentIconId: number;
+      /** Null means an alt was linked and the stored main must remain unchanged. */
+      readonly verifiedMain?: VerifiedMainSnapshot | null;
     }
   | {
       readonly ok: true;

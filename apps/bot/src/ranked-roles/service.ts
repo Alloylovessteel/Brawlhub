@@ -22,6 +22,8 @@ import { listGuildVerifiedLinks } from '../verification/service.js';
 const logger = createLogger('bot');
 const SNOWFLAKE_PATTERN = /^\d{17,20}$/;
 const EMBED_COLOR = EMBED_COLORS.success;
+// `.in()` filters travel in the REST URL; 100 UUIDs stay below the 8 KB cap.
+const RANK_ID_CHUNK_SIZE = 100;
 
 export const RANKED_TIERS = [
   'BRONZE',
@@ -371,16 +373,20 @@ export async function readGuildPlayerRanks(
   const ranks = new Map<string, string | null>();
   if (uniqueIds.length === 0) return ranks;
 
-  const result = await dbFor(options)
-    .from('players')
-    .select('id, ranked_rank_name')
-    .in('id', uniqueIds);
-  requireOk(result.error, 'Read stored ranked ranks');
-  for (const value of result.data ?? []) {
-    const row = record(value);
-    const id = asString(row?.['id']);
-    if (id === null) continue;
-    ranks.set(id, asString(row?.['ranked_rank_name']));
+  const db = dbFor(options);
+  for (let index = 0; index < uniqueIds.length; index += RANK_ID_CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(index, index + RANK_ID_CHUNK_SIZE);
+    const result = await db
+      .from('players')
+      .select('id, ranked_rank_name')
+      .in('id', chunk);
+    requireOk(result.error, 'Read stored ranked ranks');
+    for (const value of result.data ?? []) {
+      const row = record(value);
+      const id = asString(row?.['id']);
+      if (id === null) continue;
+      ranks.set(id, asString(row?.['ranked_rank_name']));
+    }
   }
   return ranks;
 }

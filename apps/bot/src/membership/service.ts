@@ -2,7 +2,7 @@
 
 import { createTrustedClient } from '@brawlhub/database';
 import { brawlTagSchema, discordIdSchema, hasPermission, type Role } from '@brawlhub/shared';
-import { getRegisteredClubs, record, requireOk } from '../clubs/service';
+import { asString, getRegisteredClubs, record, requireOk } from '../clubs/service';
 import type { ClubRecord } from '../clubs/types';
 import {
   escapeIlike,
@@ -23,6 +23,14 @@ import type {
 type DatabaseClient = ReturnType<typeof createTrustedClient>;
 
 const DEFAULT_STALE_AFTER_MS = 15 * 60_000;
+
+// player_search_scoped caps each page at 25 rows in SQL. A hard page ceiling
+// bounds the total work even when a broad query matches thousands of players.
+const PLAYER_SEARCH_PAGE_SIZE = 25;
+const PLAYER_SEARCH_MAX_PAGES = 200;
+const MEMBERSHIP_BATCH_SIZE = 100;
+const MEMBERSHIP_PAGE_SIZE = 1000;
+const MEMBERSHIP_MAX_PAGES = 20;
 
 const PLAYER_COLUMNS = 'id, tag, name, trophies, highest_trophies, exp_level, last_synced_at';
 
@@ -199,6 +207,41 @@ interface MembershipWithPlayer {
   readonly membership: PlayerMembershipRecord;
 }
 
+async function readMembershipRowsForPlayers(
+  playerIds: readonly string[],
+  db: DatabaseClient,
+  guildClubIds?: readonly string[] | null,
+): Promise<unknown[]> {
+  if (playerIds.length === 0 || (guildClubIds && guildClubIds.length === 0)) return [];
+  const rows: unknown[] = [];
+
+  for (let start = 0; start < playerIds.length; start += MEMBERSHIP_BATCH_SIZE) {
+    const batch = playerIds.slice(start, start + MEMBERSHIP_BATCH_SIZE);
+    let afterId: string | null = null;
+    for (let page = 0; page < MEMBERSHIP_MAX_PAGES; page += 1) {
+      let query = db
+        .from('club_memberships')
+        .select(MEMBERSHIP_SELECT)
+        .in('player_id', batch)
+        .order('id', { ascending: true })
+        .limit(MEMBERSHIP_PAGE_SIZE);
+      if (guildClubIds && guildClubIds.length > 0) {
+        query = query.in('club_id', [...guildClubIds]);
+      }
+      if (afterId !== null) query = query.gt('id', afterId);
+      const { data, error } = await query;
+      requireOk(error, 'Read current clubs');
+      const pageRows = data ?? [];
+      rows.push(...pageRows);
+      if (pageRows.length < MEMBERSHIP_PAGE_SIZE) break;
+      const lastId = asString(record(pageRows[pageRows.length - 1])?.['id']);
+      if (lastId === null || lastId === afterId) break;
+      afterId = lastId;
+    }
+  }
+  return rows;
+}
+
 async function selectCurrentClubForPlayers(
   players: readonly PlayerIdentity[],
   db: DatabaseClient,
@@ -211,22 +254,17 @@ async function selectCurrentClubForPlayers(
     .filter((id): id is string => id !== null);
   if (playerIds.length === 0) return [];
 
-  let query = db
-    .from('club_memberships')
-    .select(MEMBERSHIP_SELECT)
-    .in('player_id', playerIds)
-    .order('valid_from', { ascending: false })
-    .limit(1000);
-  if (guildClubIds && guildClubIds.length > 0) {
-    query = query.in('club_id', [...guildClubIds]);
-  } else if (guildClubIds && guildClubIds.length === 0) {
-    return [];
-  }
-  const { data, error } = await query;
-  requireOk(error, 'Read current clubs');
+  const membershipRows = await readMembershipRowsForPlayers(playerIds, db, guildClubIds);
+  // Keyset paging orders by id, so restore the newest-first tie break that the
+  // single REST read previously applied through valid_from.
+  const orderedRows = [...membershipRows].sort((first, second) => {
+    const firstFrom = asString(record(first)?.['valid_from']) ?? '';
+    const secondFrom = asString(record(second)?.['valid_from']) ?? '';
+    return secondFrom.localeCompare(firstFrom);
+  });
 
   const best = new Map<string, MembershipWithPlayer>();
-  for (const value of data ?? []) {
+  for (const value of orderedRows) {
     const row = record(value);
     if (row === null) continue;
     const playerId = typeof row['player_id'] === 'string' ? row['player_id'] : null;
@@ -273,6 +311,71 @@ async function buildPlayerEntries(
   }));
 }
 
+interface PlayerSearchCursor {
+  readonly name: string;
+  readonly id: string;
+}
+
+function quotePostgrestValue(value: string): string {
+  return `"${value.replace(/[\\"]/g, '\\$&')}"`;
+}
+
+async function readRpcRows(
+  db: DatabaseClient,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<unknown[]> {
+  const { data, error } = await db.rpc(name, args);
+  requireOk(error, `Read ${name}`);
+  return Array.isArray(data) ? data : [];
+}
+
+function nextPlayerSearchCursor(page: readonly PlayerIdentity[]): PlayerSearchCursor | null {
+  const last = page[page.length - 1];
+  return last === undefined || last.id === null ? null : { name: last.name, id: last.id };
+}
+
+/** Read one bounded page; guild scope and matching stay in PostgreSQL. */
+async function readPlayerSearchPage(
+  db: DatabaseClient,
+  guildClubIds: readonly string[] | null,
+  cleanedQuery: string,
+  cursor: PlayerSearchCursor | null,
+): Promise<PlayerIdentity[]> {
+  if (guildClubIds !== null) {
+    const rows = await readRpcRows(db, 'player_search_scoped', {
+      p_club_ids: [...new Set(guildClubIds)],
+      p_search: cleanedQuery,
+      p_after_name: cursor?.name ?? null,
+      p_after_id: cursor?.id ?? null,
+      p_limit: PLAYER_SEARCH_PAGE_SIZE,
+    });
+    return rows
+      .map((value) => parsePlayerRow(record(value)?.['player']))
+      .filter((player): player is PlayerIdentity => player !== null);
+  }
+
+  // player_search_scoped requires an explicit non-empty club scope, so an
+  // intentionally unscoped search keeps the same SQL-side filter and keyset on
+  // the players table instead of reading a capped set of ids into memory.
+  const escaped = escapeIlike(cleanedQuery);
+  const match = `or(tag.ilike.%${escaped}%,name.ilike.%${escaped}%)`;
+  const filter = cursor === null
+    ? match
+    : `and(${match},or(name.gt.${quotePostgrestValue(cursor.name)},and(name.eq.${quotePostgrestValue(cursor.name)},id.gt.${quotePostgrestValue(cursor.id)})))`;
+  const { data, error } = await db
+    .from('players')
+    .select(PLAYER_COLUMNS)
+    .or(filter)
+    .order('name', { ascending: true })
+    .order('id', { ascending: true })
+    .limit(PLAYER_SEARCH_PAGE_SIZE);
+  requireOk(error, 'Search tracked players');
+  return (data ?? [])
+    .map((value: unknown) => parsePlayerRow(value))
+    .filter((player): player is PlayerIdentity => player !== null);
+}
+
 /** Search tracked players by stored name or tag without contacting the official API. */
 export async function searchTrackedMembersByPlayer(
   rawQuery: string,
@@ -283,51 +386,25 @@ export async function searchTrackedMembersByPlayer(
 
   const db = options.db ?? createTrustedClient();
   const guildClubIds = await readGuildClubIds(options.guildId, db);
+  if (guildClubIds !== null && guildClubIds.length === 0) {
+    return { kind: 'ok', value: { mode: 'player', query, entries: [], identityContext: false } };
+  }
   const cleaned = query.replace(/^#+/, '');
-  const escaped = escapeIlike(cleaned);
 
-  let allowedPlayerIds: string[] | null = null;
-  if (guildClubIds !== null) {
-    if (guildClubIds.length === 0) {
-      allowedPlayerIds = [];
-    } else {
-      const { data: memberRows, error: memberError } = await db
-        .from('club_memberships')
-        .select('player_id')
-        .in('club_id', guildClubIds);
-      requireOk(memberError, 'Read guild member players');
-      allowedPlayerIds = [
-        ...new Set(
-          (memberRows ?? [])
-            .map((row: unknown) => {
-              const rec = record(row);
-              return typeof rec?.['player_id'] === 'string' ? (rec['player_id'] as string) : null;
-            })
-            .filter((id): id is string => id !== null),
-        ),
-      ];
-    }
-    if (allowedPlayerIds.length === 0) {
-      return { kind: 'ok', value: { mode: 'player', query, entries: [], identityContext: false } };
-    }
+  const matches: PlayerIdentity[] = [];
+  let cursor: PlayerSearchCursor | null = null;
+  for (let page = 0; page < PLAYER_SEARCH_MAX_PAGES; page += 1) {
+    const rows = await readPlayerSearchPage(db, guildClubIds, cleaned, cursor);
+    if (rows.length === 0) break;
+    matches.push(...rows);
+    if (rows.length < PLAYER_SEARCH_PAGE_SIZE) break;
+    const next = nextPlayerSearchCursor(rows);
+    if (next === null) break;
+    if (cursor !== null && next.name === cursor.name && next.id === cursor.id) break;
+    cursor = next;
   }
 
-  // Guild scope is applied by the query, before the row cap, so a page of
-  // alphabetically earlier players from other guilds cannot hide this guild's
-  // matches. A null guild scope remains intentionally unscoped.
-  let builder = db
-    .from('players')
-    .select(PLAYER_COLUMNS)
-    .or(`tag.ilike.%${escaped}%,name.ilike.%${escaped}%`);
-  if (allowedPlayerIds !== null) builder = builder.in('id', allowedPlayerIds);
-  const { data, error } = await builder.order('name', { ascending: true }).limit(200);
-  requireOk(error, 'Search tracked players');
-
-  const players = dedupePlayers(
-    (data ?? [])
-      .map((value: unknown) => parsePlayerRow(value))
-      .filter((player): player is PlayerIdentity => player !== null),
-  );
+  const players = dedupePlayers(matches);
   return {
     kind: 'ok',
     value: {

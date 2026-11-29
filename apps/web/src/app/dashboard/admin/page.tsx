@@ -80,16 +80,16 @@ export default async function AdminPage({
   const canManageGlobalRoles = session.globalRole === 'owner';
   const canManageRoles = hasGlobalPermission(session, 'staff:manage');
 
-  const [clubs, syncRuns, guildSettings, profiles, roleRows, customRoles, roleMappings] =
+  const [clubs, syncRuns, guildSettings, roleRows, customRoles, roleMappings] =
     await Promise.all([
       getClubs({ page: 1, pageSize: 100 }),
       getSyncRuns(20),
       getGuildSettings(),
-      getAdminProfiles(),
       getUserRoles(),
       canManageRoles ? getGuildCustomRoles() : Promise.resolve(null),
       canManageRoles ? getGuildRoleMappings() : Promise.resolve(null),
     ]);
+  const profiles = await getAdminProfiles(roleRows.rows.map((row) => row.user_id));
   const auditLogs = canAudit ? await getAuditLogs(50) : null;
 
   const profileById = new Map(profiles.rows.map((profile) => [profile.id, profile]));

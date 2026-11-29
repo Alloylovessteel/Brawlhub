@@ -22,6 +22,7 @@ interface FakeDb {
   readonly client: SupabaseClient;
   readonly updates: Array<{ readonly table: string; readonly payload: Record<string, unknown> }>;
   readonly rpcs: Array<{ readonly name: string; readonly args: Record<string, unknown> }>;
+  readonly orExpressions: string[];
   rpcResult: Response;
   readonly authDeletes: string[];
   setRpcQueue(results: readonly Response[]): void;
@@ -32,6 +33,7 @@ interface FakeDb {
 function fakeDb(tables: Record<string, TableResponse>): FakeDb {
   const updates: FakeDb['updates'] = [];
   const rpcs: FakeDb['rpcs'] = [];
+  const orExpressions: string[] = [];
   const authDeletes: string[] = [];
   let authDeleteResult: unknown = { data: { user: {} }, error: null };
   let authDeleteError: unknown = undefined;
@@ -76,6 +78,11 @@ function fakeDb(tables: Record<string, TableResponse>): FakeDb {
     }
 
     in(): this {
+      return this;
+    }
+
+    or(expression: string): this {
+      orExpressions.push(expression);
       return this;
     }
 
@@ -138,6 +145,7 @@ function fakeDb(tables: Record<string, TableResponse>): FakeDb {
     } as unknown as SupabaseClient,
     updates,
     rpcs,
+    orExpressions,
     get rpcResult() {
       return fakeDbState.rpcResult;
     },
@@ -502,6 +510,46 @@ describe('listActiveVerifiedLinksForDiscordUsers', () => {
 
     expect(result).toHaveLength(1);
     expect(result[0]?.discordUserId).toBe(DISCORD_USER_ID);
+  });
+
+  it('uses a verified-at/id keyset instead of offset paging under concurrent writes', async () => {
+    const firstPage = Array.from({ length: 500 }, (_, index) => ({
+      ...verificationRow,
+      id: `v-${String(index).padStart(4, '0')}`,
+      player_id: `player-${String(index).padStart(4, '0')}`,
+      verified_at: new Date(Date.parse(verificationRow.verified_at) - index * 1000).toISOString(),
+    }));
+    const lastPage = [
+      {
+        ...verificationRow,
+        id: 'v-0500',
+        player_id: 'player-0500',
+        verified_at: new Date(Date.parse(verificationRow.verified_at) - 500_000).toISOString(),
+      },
+    ];
+    const db = fakeDb({
+      profiles: {
+        select: {
+          data: [{ id: 'profile-1', discord_user_id: DISCORD_USER_ID, username: 'doom' }],
+          error: null,
+        },
+      },
+      player_verifications: {
+        selectQueue: [
+          { data: firstPage, error: null },
+          { data: lastPage, error: null },
+        ],
+      },
+    });
+
+    const result = await listActiveVerifiedLinksForDiscordUsers([DISCORD_USER_ID], {
+      db: db.client,
+    });
+
+    expect(result).toHaveLength(501);
+    expect(db.orExpressions).toHaveLength(1);
+    expect(db.orExpressions[0]).toContain('verified_at.lt."2026-11-28T23:51:41.000Z"');
+    expect(db.orExpressions[0]).toContain('id.lt."v-0499"');
   });
 
   it('returns no links for invalid Discord IDs', async () => {

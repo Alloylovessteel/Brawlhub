@@ -21,6 +21,7 @@ import type {
   CheckVerificationResult,
   StartVerificationResult,
   VerificationChallenge,
+  VerifiedMainSnapshot,
 } from './types.js';
 
 // The official API can lag an in-game icon change. Keep the required icon
@@ -33,10 +34,31 @@ const CHALLENGE_TTL_MS = 30 * 60 * 1000;
  * hydrated lazily and updated on every read so restarts reuse live challenges.
  */
 const challenges = new Map<string, VerificationChallenge>();
+const verificationLocks = new Map<string, Promise<void>>();
 let mirrorHydrationStarted = false;
 
 function nowMs(): number {
   return Date.now();
+}
+
+function verificationLockKey(guildId: string, discordUserId: string): string {
+  return JSON.stringify([guildId, discordUserId]);
+}
+
+/** Serialize start/cancel per member so duplicate clicks cannot race the DB. */
+async function withVerificationLock<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const previous = verificationLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const next = previous.then(() => gate);
+  verificationLocks.set(key, next);
+  await previous;
+  try {
+    return await task();
+  } finally {
+    release();
+    if (verificationLocks.get(key) === next) verificationLocks.delete(key);
+  }
 }
 
 function invalidTagMessage(): string {
@@ -61,6 +83,12 @@ function requireOk(error: unknown, context: string): void {
 
 function asString(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null
+    ? (value as Record<string, unknown>)
+    : null;
 }
 
 function asNumber(value: unknown): number | null {
@@ -278,8 +306,15 @@ export interface RegisteredLinkView extends LinkedAccountView {
 /** Page size below PostgREST's max_rows (1000). */
 const GUILD_LINK_PAGE_SIZE = 500;
 const VERIFIED_LINK_PAGE_SIZE = 500;
-const VERIFIED_ID_CHUNK_SIZE = 500;
-const VERIFIED_PROFILE_CHUNK_SIZE = 250;
+const VERIFIED_LINK_MAX_PAGES = 20;
+// `.in()` values are sent in the REST URL. Keep each chunk below the practical
+// 8 KB request-line limit even for UUIDs and Discord snowflakes.
+const VERIFIED_ID_CHUNK_SIZE = 100;
+const VERIFIED_PROFILE_CHUNK_SIZE = 100;
+
+function quotePostgrestValue(value: string): string {
+  return `"${value.replace(/[\\"]/g, '\\$&')}"`;
+}
 
 const USER_VERIFICATION_SELECT =
   'id, profile_id, player_id, is_main, method, verified_at, ' +
@@ -481,15 +516,24 @@ export async function listActiveVerifiedLinksForDiscordUsers(
   const links: RegisteredLinkView[] = [];
   const seen = new Set<string>();
   for (const chunk of chunkValues([...identities.keys()], VERIFIED_PROFILE_CHUNK_SIZE)) {
-    for (let offset = 0; ; offset += VERIFIED_LINK_PAGE_SIZE) {
-      const result = await db
+    let cursor: { readonly verifiedAt: string; readonly id: string } | null = null;
+    for (let pageNumber = 0; pageNumber < VERIFIED_LINK_MAX_PAGES; pageNumber += 1) {
+      let query = db
         .from('player_verifications')
         .select(USER_VERIFICATION_SELECT)
         .in('profile_id', chunk)
         .eq('status', 'active')
         .order('verified_at', { ascending: false })
         .order('id', { ascending: false })
-        .range(offset, offset + VERIFIED_LINK_PAGE_SIZE - 1);
+        .limit(VERIFIED_LINK_PAGE_SIZE);
+      if (cursor !== null) {
+        const verifiedAt = quotePostgrestValue(cursor.verifiedAt);
+        const id = quotePostgrestValue(cursor.id);
+        query = query.or(
+          `verified_at.lt.${verifiedAt},and(verified_at.eq.${verifiedAt},id.lt.${id})`,
+        );
+      }
+      const result = await query;
       requireOk(result.error, 'Read active verified member links');
       const page = Array.isArray(result.data) ? result.data : [];
       for (const value of page) {
@@ -501,6 +545,18 @@ export async function listActiveVerifiedLinksForDiscordUsers(
         links.push(link);
       }
       if (page.length < VERIFIED_LINK_PAGE_SIZE) break;
+      const last = record(page[page.length - 1]);
+      const nextVerifiedAt = asString(last?.['verified_at']);
+      const nextId = asString(last?.['id']);
+      if (nextVerifiedAt === null || nextId === null) break;
+      if (
+        cursor !== null &&
+        nextVerifiedAt === cursor.verifiedAt &&
+        nextId === cursor.id
+      ) {
+        break;
+      }
+      cursor = { verifiedAt: nextVerifiedAt, id: nextId };
     }
   }
   return links;
@@ -1038,9 +1094,24 @@ export async function startVerification(
   if (!parsed.success) {
     return { ok: false, code: 'invalid-tag', message: invalidTagMessage() };
   }
-  const normalizedTag = parsed.data;
   const guildId = normalizeGuildId(input.guildId);
+  return withVerificationLock(
+    verificationLockKey(guildId, input.discordUserId),
+    () => startVerificationUnlocked(input, deps, parsed.data, guildId),
+  );
+}
 
+async function startVerificationUnlocked(
+  input: {
+    readonly discordUserId: string;
+    readonly tagInput: string;
+    readonly discordUsername?: string | null;
+    readonly guildId?: string | null;
+  },
+  deps: { readonly api?: BrawlStarsClient } | undefined,
+  normalizedTag: string,
+  guildId: string,
+): Promise<StartVerificationResult> {
   // Re-running `start` must never rotate the required icon out from under a
   // player who already changed their in-game icon and is waiting on the API.
   const activeLookup = await findActiveChallenge(guildId, input.discordUserId);
@@ -1199,6 +1270,17 @@ export async function checkVerification(
   deps?: { readonly api?: BrawlStarsClient },
 ): Promise<CheckVerificationResult> {
   const guildId = normalizeGuildId(input.guildId);
+  return withVerificationLock(
+    verificationLockKey(guildId, input.discordUserId),
+    () => checkVerificationUnlocked(input, deps, guildId),
+  );
+}
+
+async function checkVerificationUnlocked(
+  input: { readonly discordUserId: string; readonly guildId?: string | null },
+  deps: { readonly api?: BrawlStarsClient } | undefined,
+  guildId: string,
+): Promise<CheckVerificationResult> {
   const lookup = await findActiveChallenge(guildId, input.discordUserId);
   if (lookup.kind !== 'active') {
     return {
@@ -1262,6 +1344,7 @@ export async function checkVerification(
     };
   }
 
+  let verifiedMain: VerifiedMainSnapshot | null = null;
   try {
     const active = await findActiveVerificationForPlayer(challenge.playerDbId);
     if (active !== null) {
@@ -1336,6 +1419,16 @@ export async function checkVerification(
         message: 'Verification could not be saved right now. Please try again later.',
       };
     }
+    if (isMain) {
+      verifiedMain = {
+        discordUserId: input.discordUserId,
+        playerId: challenge.playerDbId,
+        tag: challenge.playerTag,
+        name: challenge.playerName,
+        isMain: true,
+        verifiedAt,
+      };
+    }
   } catch {
     return {
       ok: false,
@@ -1355,6 +1448,7 @@ export async function checkVerification(
     targetIconName: challenge.targetIconName,
     targetIconUrl: challenge.targetIconUrl,
     currentIconId,
+    verifiedMain,
   };
 }
 
@@ -1363,19 +1457,23 @@ export async function cancelVerification(input: {
   readonly guildId?: string | null;
 }): Promise<CancelVerificationResult> {
   const guildId = normalizeGuildId(input.guildId);
-  const challenge = getChallenge(guildId, input.discordUserId);
-  if (challenge === null) return { ok: true, hadChallenge: false };
-  try {
-    await cancelVerificationChallenge({
-      guildId,
-      discordUserId: input.discordUserId,
-      targetTag: challenge.playerTag,
-    });
-  } catch {
-    return { ok: false, message: 'Could not cancel verification right now.' };
-  }
-  challenges.delete(mirrorKey(guildId, input.discordUserId));
-  return { ok: true, hadChallenge: true };
+  return withVerificationLock(verificationLockKey(guildId, input.discordUserId), async () => {
+    // Supabase is authoritative: the synchronous mirror may not be hydrated
+    // yet after a restart, or a different bot process may own the challenge.
+    const lookup = await findActiveChallenge(guildId, input.discordUserId);
+    if (lookup.kind !== 'active') return { ok: true, hadChallenge: false };
+    try {
+      await cancelVerificationChallenge({
+        guildId,
+        discordUserId: input.discordUserId,
+        targetTag: lookup.challenge.playerTag,
+      });
+    } catch {
+      return { ok: false, message: 'Could not cancel verification right now.' };
+    }
+    challenges.delete(mirrorKey(guildId, input.discordUserId));
+    return { ok: true, hadChallenge: true };
+  });
 }
 
 export function getVerificationChallenge(input: {
@@ -1385,8 +1483,21 @@ export function getVerificationChallenge(input: {
   return getChallenge(normalizeGuildId(input.guildId), input.discordUserId);
 }
 
+/** DB-authoritative status lookup; the synchronous mirror can be cold. */
+export async function findVerificationChallenge(input: {
+  readonly discordUserId: string;
+  readonly guildId?: string | null;
+}): Promise<VerificationChallenge | null> {
+  const lookup = await findActiveChallenge(
+    normalizeGuildId(input.guildId),
+    input.discordUserId,
+  );
+  return lookup.kind === 'active' ? lookup.challenge : null;
+}
+
 export function clearVerificationChallengesForTests(): void {
   challenges.clear();
+  verificationLocks.clear();
   clearStateCachesForTests();
   mirrorHydrationStarted = true;
 }

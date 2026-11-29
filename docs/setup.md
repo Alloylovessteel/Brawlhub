@@ -42,7 +42,7 @@ Variables (from `.env.example`):
 | Brawl Stars | `SYNC_INTERVAL_MINUTES` | Sync cadence in minutes (default `15`, clamped to `1`–`1440`). |
 | Brawl Stars | `BRAWL_STARS_MIN_INTERVAL_MS` | Minimum delay between Brawl Stars API requests in ms (default `150`). |
 | Discord | `VERIFICATION_AUTO_CHECK_INTERVAL_SECONDS` | Automatic icon-verification poll cadence in seconds (default `60`, clamped to `15`–`3600`). Active challenges are checked via the official API and verified without waiting for `/verify check`. |
-| Discord | `VERIFICATION_AUTO_CHECK_BATCH_SIZE` | Maximum active challenges checked per auto-verification poll (default `10`, clamped to `1`–`50`) to rate-limit official API calls. |
+| Discord | `VERIFICATION_AUTO_CHECK_BATCH_SIZE` | Maximum active challenges checked per auto-verification poll (default `50`, clamped to `1`–`500`) to clear large rosters within the 30-minute icon TTL while rate-limiting official API calls. |
 | Sync | `SYNC_SECRET` | Server-only bearer secret for `/api/sync`; blank makes the endpoint return `503`. |
 | Discord | `OVERVIEW_INTERVAL_MINUTES` | Club stats overview refresh cadence (default `30`, clamped to `1`–`1440`). The channel is set per guild with `/settings set-overview-channel`. |
 | Discord | `CLUB_LOGS_INTERVAL_MINUTES` | Members & Roles event-log poll cadence (default `5`, clamped to `1`–`1440`). Trophy digests are polled separately every 60s and posted once per completed window. Channels and periods are set per guild with `/clubs clublogs add`. |
@@ -176,7 +176,7 @@ For each guild with club logs configured via `/clubs clublogs add`, each subscri
 
 All images use official-API sync history stored by the bot; they are never live and never use BrawlAPI/Brawlify as a data source. `/clubs clublogs remove club:<club-uuid> [period:...]` removes one period, or all subscriptions for that club when omitted. `/clubs clublogs preview club:<club-uuid> [period:...]` still posts the combined full-page PNG on demand: it requires `clubs:write`, only accepts a log configured for the current guild, acknowledges privately and posts the PNG publicly with no components.
 
-Icon verification is automatic. After `/verify tag tag:YOURTAG`, the bot polls active challenges every `VERIFICATION_AUTO_CHECK_INTERVAL_SECONDS` (default `60`) and checks up to `VERIFICATION_AUTO_CHECK_BATCH_SIZE` challenges (default `10`) against the official Brawl Stars API per poll. An exact required-icon match completes the verification, sends a mention-safe DM to the member, posts the guild-scoped completion notice and reconciles configured roles. Mismatches stay pending until the 30-minute expiry; `/verify check` remains an immediate manual fallback, not a required step. Challenges are Supabase-backed, so a bot restart reuses live challenges until they expire.
+Icon verification is automatic. After `/verify tag tag:YOURTAG`, the bot polls active challenges every `VERIFICATION_AUTO_CHECK_INTERVAL_SECONDS` (default `60`) and checks up to `VERIFICATION_AUTO_CHECK_BATCH_SIZE` challenges (default `50`) against the official Brawl Stars API per poll. An exact required-icon match completes the verification, sends a mention-safe DM to the member, posts the guild-scoped completion notice and reconciles configured roles. Mismatches stay pending until the 30-minute expiry; `/verify check` remains an immediate manual fallback, not a required step. Challenges are Supabase-backed, so a bot restart reuses live challenges until they expire.
 
 ### Verified-player nickname sync
 

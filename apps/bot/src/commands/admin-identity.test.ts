@@ -7,7 +7,11 @@ const mocks = vi.hoisted(() => ({
   linkPlayerManually: vi.fn(),
   notifyVerificationCompleted: vi.fn(),
   refreshGuildNicknameAfterLinkChange: vi.fn(),
+  reconcileGuildRolesAfterUnverify: vi.fn(),
   reconcileGuildRolesForPlayer: vi.fn(),
+  listGuildVerifiedLinks: vi.fn(),
+  revokeAllLinksForDiscordUser: vi.fn(),
+  revokeVerification: vi.fn(),
   replyAdminError: vi.fn(),
 }));
 
@@ -28,17 +32,24 @@ vi.mock('../nickname-sync/service.js', () => ({
 }));
 
 vi.mock('../role-automation/index.js', () => ({
+  reconcileGuildRolesAfterUnverify: mocks.reconcileGuildRolesAfterUnverify,
   reconcileGuildRolesForPlayer: mocks.reconcileGuildRolesForPlayer,
 }));
 
 vi.mock('../verification/index.js', () => ({
   linkPlayerManually: mocks.linkPlayerManually,
-  listGuildVerifiedLinks: vi.fn(),
-  revokeAllLinksForDiscordUser: vi.fn(),
-  revokeVerification: vi.fn(),
+  listGuildVerifiedLinks: mocks.listGuildVerifiedLinks,
+  revokeAllLinksForDiscordUser: mocks.revokeAllLinksForDiscordUser,
+  revokeVerification: mocks.revokeVerification,
 }));
 
-import { handleTag } from './admin-identity.js';
+import {
+  handleTag,
+  handleUnverifyAll,
+  handleUnverifyAllComponent,
+  handleUnverifyOne,
+  handleUnverifyOneComponent,
+} from './admin-identity.js';
 
 const GUILD_ID = '1488531664962326571';
 const ACTOR_ID = '983248496884875286';
@@ -61,6 +72,7 @@ function interaction(): ChatInputCommandInteraction & {
     memberPermissions: null,
     client: {},
     options: {
+      getSubcommand: () => 'tag',
       getUser: () => ({ id: TARGET_ID }),
       getString: (name: string) => (name === 'tag' ? '#ABC' : null),
     },
@@ -87,7 +99,53 @@ beforeEach(() => {
     rolesAdded: 2,
     rolesRemoved: 1,
   });
+  mocks.reconcileGuildRolesAfterUnverify.mockResolvedValue({
+    kind: 'ok',
+    rolesAdded: 1,
+    rolesRemoved: 2,
+  });
+  mocks.listGuildVerifiedLinks.mockResolvedValue([
+    {
+      verificationId: 'verification-1',
+      discordUserId: TARGET_ID,
+      tag: 'ABC',
+      name: 'Player',
+      isMain: true,
+    },
+  ]);
+  mocks.revokeVerification.mockResolvedValue({ kind: 'ok', promoted: false });
+  mocks.revokeAllLinksForDiscordUser.mockResolvedValue({ kind: 'ok', revoked: 1 });
 });
+
+function componentInteraction(customId: string): any {
+  const calls = {
+    deferUpdate: vi.fn(async () => undefined),
+    editReply: vi.fn(async () => undefined),
+  };
+  return {
+    guild: { id: GUILD_ID, ownerId: ACTOR_ID },
+    guildId: GUILD_ID,
+    user: { id: ACTOR_ID, username: 'staff' },
+    member: null,
+    memberPermissions: null,
+    client: {},
+    customId,
+    calls,
+    ...calls,
+  };
+}
+
+function confirmationCustomId(
+  value: ReturnType<typeof interaction>,
+  commandName: string,
+): string {
+  const reply = value.calls.editReply!.mock.calls[0]?.[0] as {
+    readonly components?: readonly { toJSON(): { components: readonly { custom_id?: string }[] } }[];
+  };
+  const customId = reply.components?.[0]?.toJSON().components[0]?.custom_id;
+  if (customId === undefined) throw new Error('Confirmation component was not rendered');
+  return customId;
+}
 
 describe('staff link role reconciliation', () => {
   it('reconciles auto roles after a successful staff link', async () => {
@@ -114,5 +172,57 @@ describe('staff link role reconciliation', () => {
 
     expect(mocks.replyAdminError).not.toHaveBeenCalled();
     expect(value.calls.editReply).toHaveBeenCalledOnce();
+  });
+});
+
+describe('unverify role reconciliation', () => {
+  it('restores auto roles after a confirmed single-account unverify', async () => {
+    const first = interaction();
+    await handleUnverifyOne(first);
+    const component = componentInteraction(confirmationCustomId(first, 'unverify-one'));
+
+    await handleUnverifyOneComponent(component);
+
+    expect(mocks.revokeVerification).toHaveBeenCalledWith('verification-1', STAFF_ID);
+    expect(mocks.reconcileGuildRolesAfterUnverify).toHaveBeenCalledWith(GUILD_ID, TARGET_ID, {
+      client: component.client,
+    });
+    expect(mocks.replyAdminError).not.toHaveBeenCalled();
+  });
+
+  it('restores auto roles after a confirmed all-account unverify', async () => {
+    const first = interaction();
+    await handleUnverifyAll(first);
+    const component = componentInteraction(confirmationCustomId(first, 'unverify-all'));
+
+    await handleUnverifyAllComponent(component);
+
+    expect(mocks.revokeAllLinksForDiscordUser).toHaveBeenCalledWith(TARGET_ID, STAFF_ID);
+    expect(mocks.reconcileGuildRolesAfterUnverify).toHaveBeenCalledWith(GUILD_ID, TARGET_ID, {
+      client: component.client,
+    });
+  });
+
+  it('does not reconcile roles when the unverify itself failed', async () => {
+    const first = interaction();
+    await handleUnverifyOne(first);
+    mocks.revokeVerification.mockResolvedValue({ kind: 'not-active' });
+    const component = componentInteraction(confirmationCustomId(first, 'unverify-one'));
+
+    await handleUnverifyOneComponent(component);
+
+    expect(mocks.reconcileGuildRolesAfterUnverify).not.toHaveBeenCalled();
+  });
+
+  it('does not fail a successful unverify when role reconciliation throws', async () => {
+    const first = interaction();
+    await handleUnverifyOne(first);
+    mocks.reconcileGuildRolesAfterUnverify.mockRejectedValue(new Error('role service down'));
+    const component = componentInteraction(confirmationCustomId(first, 'unverify-one'));
+
+    await handleUnverifyOneComponent(component);
+
+    expect(mocks.replyAdminError).not.toHaveBeenCalled();
+    expect(component.calls.editReply).toHaveBeenCalledOnce();
   });
 });

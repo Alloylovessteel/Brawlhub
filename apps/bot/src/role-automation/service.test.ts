@@ -49,6 +49,7 @@ import {
   clearAutoRoleRule,
   getAutoRoleRule,
   reconcileGuildRoles,
+  reconcileGuildRolesAfterUnverify,
   reconcileGuildRolesForPlayer,
   registerGuildMemberAddUnverifiedRole,
   saveAutoRoleRule,
@@ -61,6 +62,7 @@ interface QueryCall {
   readonly table: string;
   readonly operation: 'select' | 'insert' | 'update' | 'delete';
   readonly filters: Row;
+  readonly range?: readonly [number, number];
   readonly patch?: Row;
   readonly row?: Row;
 }
@@ -109,7 +111,8 @@ function createFakeDb() {
       filters: Row;
       patch: Row | null;
       row: Row | null;
-    } = { operation: 'select', filters: {}, patch: null, row: null };
+      range: readonly [number, number] | null;
+    } = { operation: 'select', filters: {}, patch: null, row: null, range: null };
     const builder: any = {};
 
     function rowsForTable(): Row[] {
@@ -125,6 +128,7 @@ function createFakeDb() {
         table,
         operation: state.operation,
         filters: { ...state.filters },
+        ...(state.range === null ? {} : { range: state.range }),
         ...(state.operation === 'update' && state.patch !== null ? { patch: state.patch } : {}),
         ...(state.operation === 'insert' && state.row !== null ? { row: state.row } : {}),
       };
@@ -135,7 +139,11 @@ function createFakeDb() {
     async function execute(): Promise<{ data: unknown; error: null }> {
       if (state.operation === 'select') {
         recordCall();
-        return { data: rowsForTable(), error: null };
+        const rows = rowsForTable();
+        return {
+          data: state.range === null ? rows : rows.slice(state.range[0], state.range[1] + 1),
+          error: null,
+        };
       }
       recordCall();
       if (state.operation === 'insert') {
@@ -158,6 +166,11 @@ function createFakeDb() {
     }
 
     builder.select = () => builder;
+    builder.order = () => builder;
+    builder.range = (start: number, end: number) => {
+      state.range = [start, end];
+      return builder;
+    };
     builder.eq = (field: string, value: unknown) => {
       state.filters[field] = value;
       return builder;
@@ -393,6 +406,91 @@ describe('unverified auto role removal after verification', () => {
   });
 });
 
+describe('unverify role restoration', () => {
+  beforeEach(() => {
+    (listGuildVerifiedLinks as any).mockResolvedValue([]);
+    (listActiveVerifiedLinksForDiscordUsers as any).mockResolvedValue([]);
+  });
+
+  it('removes verified roles and restores the unverified role after the last link is gone', async () => {
+    const fake = createUnverifiedFakeDb();
+    fake.tables.guild_auto_role_configs = [
+      ...(fake.tables.guild_auto_role_configs ?? []),
+      {
+        guild_id: GUILD_ID,
+        role_kind: 'verify',
+        tier_key: 'verified',
+        discord_role_id: MANAGED_ROLE,
+        enabled: true,
+        priority: 1,
+      },
+    ];
+    fake.tables.guild_managed_roles = [
+      ...(fake.tables.guild_managed_roles ?? []),
+      { guild_id: GUILD_ID, discord_role_id: MANAGED_ROLE, role_kind: 'verify' },
+    ];
+    fake.tables.guild_role_assignments = [
+      {
+        guild_id: GUILD_ID,
+        discord_user_id: PRESENT_USER,
+        discord_role_id: MANAGED_ROLE,
+        profile_id: null,
+        player_id: null,
+        source_kind: 'verify',
+        source_id: 'verified',
+        assigned_at: '2026-11-01T00:00:00.000Z',
+        revoked_at: null,
+      },
+    ];
+    const member = unverifiedMember(PRESENT_USER, [MANAGED_ROLE]);
+    const guild = {
+      id: GUILD_ID,
+      members: { fetch: vi.fn(async () => member) },
+    } as unknown as Guild;
+    const client = { guilds: { fetch: vi.fn(async () => guild) } } as unknown as Client;
+
+    const result = await reconcileGuildRolesAfterUnverify(GUILD_ID, PRESENT_USER, {
+      db: fake.db as any,
+      client,
+    });
+
+    expect(result).toMatchObject({ kind: 'ok', rolesAdded: 1, rolesRemoved: 1 });
+    expect(member.roles.add).toHaveBeenCalledWith(UNVERIFIED_ROLE, 'BrawlHub auto roles');
+    expect(member.roles.remove).toHaveBeenCalledWith(MANAGED_ROLE, 'BrawlHub auto roles');
+  });
+
+  it('still removes managed verified roles when no unverified role is configured', async () => {
+    const fake = createFakeDb();
+    fake.tables.guild_role_assignments = [
+      {
+        guild_id: GUILD_ID,
+        discord_user_id: PRESENT_USER,
+        discord_role_id: MANAGED_ROLE,
+        profile_id: null,
+        player_id: null,
+        source_kind: 'verify',
+        source_id: 'member',
+        assigned_at: '2026-11-01T00:00:00.000Z',
+        revoked_at: null,
+      },
+    ];
+    const member = unverifiedMember(PRESENT_USER, [MANAGED_ROLE]);
+    const guild = {
+      id: GUILD_ID,
+      members: { fetch: vi.fn(async () => member) },
+    } as unknown as Guild;
+    const client = { guilds: { fetch: vi.fn(async () => guild) } } as unknown as Client;
+
+    const result = await reconcileGuildRolesAfterUnverify(GUILD_ID, PRESENT_USER, {
+      db: fake.db as any,
+      client,
+    });
+
+    expect(result).toMatchObject({ kind: 'ok', rolesRemoved: 1 });
+    expect(member.roles.remove).toHaveBeenCalledWith(MANAGED_ROLE, 'BrawlHub auto roles');
+  });
+});
+
 describe('unverified join handler', () => {
   beforeEach(() => {
     (listGuildVerifiedLinks as any).mockResolvedValue([]);
@@ -490,6 +588,55 @@ describe('verified members outside tracked clubs', () => {
 
     expect(member.roles.add).toHaveBeenCalledWith(MANAGED_ROLE, 'BrawlHub auto roles');
     expect(result.rolesAdded).toBe(1);
+  });
+
+  it('pages the active assignment ledger past the REST row cap', async () => {
+    const fake = createFakeDb();
+    fake.tables.guild_role_assignments = Array.from({ length: 1200 }, (_, index) => ({
+      guild_id: GUILD_ID,
+      discord_user_id: PRESENT_USER,
+      discord_role_id: MANAGED_ROLE,
+      profile_id: null,
+      player_id: null,
+      source_kind: 'verify',
+      source_id: 'member',
+      assigned_at: new Date(Date.parse('2026-11-01T00:00:00.000Z') + index).toISOString(),
+      revoked_at: null,
+    }));
+    (listGuildVerifiedLinks as any).mockResolvedValue([
+      {
+        verificationId: 'v-1',
+        playerId: 'player-1',
+        discordUserId: PRESENT_USER,
+        discordUsername: 'Alpha',
+        tag: 'YQPQ0Q2CL',
+        name: 'Alpha',
+        isMain: true,
+        method: 'api_snapshot',
+        verifiedAt: '2026-11-29T00:00:00.000Z',
+      },
+    ]);
+    (listActiveVerifiedLinksForDiscordUsers as any).mockResolvedValue([]);
+
+    const member = memberFor(PRESENT_USER);
+    const guild = {
+      id: GUILD_ID,
+      members: { fetch: vi.fn(async () => member) },
+      roles: { cache: new Map(), fetch: vi.fn(async () => undefined) },
+    } as unknown as Guild;
+    const client = { guilds: { fetch: vi.fn(async () => guild) } } as unknown as Client;
+
+    const result = await reconcileGuildRolesForPlayer(GUILD_ID, PRESENT_USER, {
+      db: fake.db as any,
+      client,
+    });
+
+    expect(result.kind).toBe('ok');
+    expect(
+      fake.calls
+        .filter((call) => call.table === 'guild_role_assignments' && call.operation === 'select')
+        .map((call) => call.range),
+    ).toEqual([[0, 499], [500, 999], [1000, 1499]]);
   });
 });
 
