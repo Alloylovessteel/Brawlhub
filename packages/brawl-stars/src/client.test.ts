@@ -96,6 +96,40 @@ describe('createBrawlStarsClient', () => {
     expect(throttleDelays[0] ?? 0).toBeGreaterThan(0);
   });
 
+  it('accepts a player profile whose official API club reference is empty', async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({ ...playerBody, club: {} }),
+    );
+    const client = createBrawlStarsClient({
+      apiKey: API_KEY,
+      baseUrl: BASE_URL,
+      fetchFn,
+      minIntervalMs: 0,
+    });
+
+    const player = await client.getPlayer('#g2p9');
+
+    expect(player.tag).toBe('#G2P9');
+    expect(player.club).toBeUndefined();
+  });
+
+  it('accepts a player profile whose official API club reference is null', async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({ ...playerBody, club: null }),
+    );
+    const client = createBrawlStarsClient({
+      apiKey: API_KEY,
+      baseUrl: BASE_URL,
+      fetchFn,
+      minIntervalMs: 0,
+    });
+
+    const player = await client.getPlayer('#g2p9');
+
+    expect(player.trophies).toBe(500);
+    expect(player.club).toBeUndefined();
+  });
+
   it('throws a sanitized error whose message never contains the API key', async () => {
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
       jsonResponse({ reason: `rejected ${API_KEY}` }, 403),

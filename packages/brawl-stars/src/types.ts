@@ -83,6 +83,26 @@ export type PlayerBrawler = z.infer<typeof playerBrawlerSchema>;
 /** @deprecated Use PlayerBrawler; kept for compatibility. */
 export type Brawler = PlayerBrawler;
 
+/**
+ * The official player endpoint can return an empty `club` object for a player
+ * with no current club. Treat incomplete or null references as absent instead
+ * of rejecting the whole profile; club membership still comes from the
+ * official club roster.
+ */
+const playerClubRefSchema = z.preprocess((value) => {
+  if (value === null || value === undefined) return undefined;
+  if (typeof value !== 'object' || Array.isArray(value)) return value;
+  const candidate = value as Record<string, unknown>;
+  if (
+    typeof candidate.tag === 'string' &&
+    candidate.tag.trim().length > 0 &&
+    typeof candidate.name === 'string'
+  ) {
+    return value;
+  }
+  return undefined;
+}, clubSummarySchema.optional());
+
 export const playerSchema = z
   .object({
     tag: z.string().min(1),
@@ -114,7 +134,7 @@ export const playerSchema = z
     highestAllTimeRankedRank: z.number().int().optional(),
     highestAllTimeRankedRankName: z.string().optional(),
     highestAllTimeRankedElo: z.number().int().optional(),
-    club: clubSummarySchema.optional(),
+    club: playerClubRefSchema,
     soloRank: z.number().int().nonnegative().optional(),
     teamRank: z.number().int().nonnegative().optional(),
     brawlers: z.array(playerBrawlerSchema).optional(),
