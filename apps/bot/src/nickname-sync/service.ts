@@ -847,43 +847,55 @@ export async function releaseManagedNicknameForMember(
   // A pending intent alone is not proof that BrawlHub changed the nickname.
   // An exact match with the stored pending nickname is the same evidence the
   // apply path uses; settle that cycle first so its captured previous nickname
-  // can be restored instead of discarded.
+  // can be restored instead of discarded. A failed newer write leaves the
+  // already-confirmed nickname in place; that is still BrawlHub-owned and must
+  // be restored from the confirmed cycle rather than released as if it belonged
+  // to the member.
   if (row.pendingCycleId !== null || row.confirmedAt === null) {
     const hasPendingProof =
       row.pendingCycleId !== null &&
       row.pendingAppliedNickname !== null &&
       lookup.member.nickname === row.pendingAppliedNickname;
-    if (!hasPendingProof) {
+    const hasConfirmedProof =
+      row.confirmedAt !== null && lookup.member.nickname === row.appliedNickname;
+
+    if (!hasPendingProof && !hasConfirmedProof) {
       if (!(await releaseNicknameCycle(guild.id, parsedUserId, releaseCycle, db))) {
         return { kind: 'unchanged' };
       }
       return { kind: 'released', released: true };
     }
 
-    try {
-      if (!(await confirmNicknameApplied(
-        confirmationForRow(row, row.pendingCycleId!),
-        db,
-      ))) {
+    if (hasPendingProof) {
+      try {
+        if (!(await confirmNicknameApplied(
+          confirmationForRow(row, row.pendingCycleId!),
+          db,
+        ))) {
+          logger.warn('Could not settle a pending managed nickname before cleanup', {
+            guildId: guild.id,
+            discordUserId: parsedUserId,
+          });
+          return { kind: 'failed' };
+        }
+      } catch (error) {
         logger.warn('Could not settle a pending managed nickname before cleanup', {
           guildId: guild.id,
           discordUserId: parsedUserId,
+          error: error instanceof Error ? error.message : String(error),
         });
         return { kind: 'failed' };
       }
-    } catch (error) {
-      logger.warn('Could not settle a pending managed nickname before cleanup', {
-        guildId: guild.id,
-        discordUserId: parsedUserId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return { kind: 'failed' };
-    }
 
-    const refreshed = await readManagedRow(guild.id, parsedUserId, db);
-    if (refreshed === null || refreshed.releasedAt !== null) return { kind: 'failed' };
-    row = refreshed;
-    releaseCycle = row.pendingCycleId ?? row.cycleId;
+      const refreshed = await readManagedRow(guild.id, parsedUserId, db);
+      if (refreshed === null || refreshed.releasedAt !== null) return { kind: 'failed' };
+      row = refreshed;
+      releaseCycle = row.pendingCycleId ?? row.cycleId;
+    } else {
+      // The newer prefix never reached Discord. Restore from the confirmed
+      // cycle and release that cycle, clearing the unused pending intent.
+      releaseCycle = row.cycleId;
+    }
   }
 
   // A nickname changed by the member after our write is theirs; do not overwrite it.

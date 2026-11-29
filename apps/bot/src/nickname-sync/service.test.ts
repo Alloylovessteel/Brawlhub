@@ -851,6 +851,31 @@ describe('pending managed nickname reconciliation', () => {
     expect(db.tables['guild_managed_nicknames']?.[0]?.['pending_cycle_id']).toBeNull();
   });
 
+  it('restores a confirmed nickname when a later prefix write failed before Discord', async () => {
+    const db = new FakeDb({
+      settings: settingsRow({ nickname_sync_enabled: false }),
+      ledger: [pendingRow({
+        confirmed_at: '2026-11-20T00:00:00.000Z',
+        pending_cycle_id: PENDING_CYCLE,
+        pending_applied_nickname: '[XYZ] Alpha',
+        pending_previous_nickname: 'Original',
+      })],
+    });
+    const { guild, setNicknames } = fakeGuild({ [USER_ID]: { nickname: '[ABC] Alpha' } });
+
+    const summary = await releaseManagedNicknamesAfterDisable(guild, { db: db.client });
+
+    expect(summary).toMatchObject({
+      released: 1,
+      restored: 1,
+      failures: 0,
+      cleanupIncomplete: false,
+    });
+    expect(setNicknames[USER_ID]).toHaveBeenCalledWith('Original', RESTORE_REASON);
+    expect(db.tables['guild_managed_nicknames']?.[0]?.['released_at']).not.toBeNull();
+    expect(db.tables['guild_managed_nicknames']?.[0]?.['pending_cycle_id']).toBeNull();
+  });
+
   it('releases a pending row without overwriting a nickname the member chose', async () => {
     const db = new FakeDb({
       settings: settingsRow({ nickname_sync_enabled: false }),
