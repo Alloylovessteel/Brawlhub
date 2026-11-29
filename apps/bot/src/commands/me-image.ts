@@ -1,5 +1,9 @@
 import { createLogger } from '@brawlhub/logging';
 import { AttachmentBuilder, type ChatInputCommandInteraction } from 'discord.js';
+import {
+  brawlToolsImageOptionForMode,
+  createBrawlToolsClient,
+} from '../brawltools/client.js';
 import { getBotConfig } from '../config.js';
 import { replyWithSafeError } from '../discord/errors';
 import { cleanTag, escapeMarkdown } from '../discord/format';
@@ -294,7 +298,24 @@ export async function handleMeImage(interaction: ChatInputCommandInteraction): P
       };
     }
 
-    const image = await buildPlayerCardImage(profile, assets, options);
+    // Official data is always loaded first above. BrawlTools is only a best-effort
+    // image enhancement; any failure (including quota limits) keeps the old local
+    // card as the final fallback.
+    const brawlToolsOption = brawlToolsImageOptionForMode(mode);
+    const brawlToolsImage =
+      brawlToolsOption === null
+        ? null
+        : await createBrawlToolsClient().fetchPlayerImage(resolved.tag, brawlToolsOption);
+
+    let image: Buffer;
+    let imageCredit = '';
+    if (brawlToolsImage !== null) {
+      image = brawlToolsImage;
+      imageCredit = ' • Image by BrawlTools';
+    } else {
+      image = await buildPlayerCardImage(profile, assets, options);
+    }
+
     const clean = cleanTag(profile.player.tag);
     const fileName = mode === 'profile' ? `brawlhub-${clean}.png` : `brawlhub-${clean}-${mode}.png`;
     const label =
@@ -306,7 +327,7 @@ export async function handleMeImage(interaction: ChatInputCommandInteraction): P
 
     const attachment = new AttachmentBuilder(image, { name: fileName });
     await interaction.editReply({
-      content: `${label} for ${escapeMarkdown(profile.player.name)} (\`#${profile.player.tag}\`)`,
+      content: `${label} for ${escapeMarkdown(profile.player.name)} (\`#${profile.player.tag}\`)${imageCredit}`,
       files: [attachment],
       // Image cards are public in the channel and never carry components.
       components: [],

@@ -32,7 +32,10 @@ Variables (from `.env.example`):
 | Supabase | `SUPABASE_ANON_KEY` | Browser key; subject to RLS. |
 | Supabase | `SUPABASE_SERVICE_ROLE_KEY` | Server-only key; bypasses RLS, trusted jobs only. |
 | Supabase | `DATABASE_URL` | Direct Postgres connection used by `npm run db:migrate`. |
-| Brawl Stars | `BRAWL_STARS_API_KEY` | Official developer key, sent as `Authorization: Bearer <key>`; no token endpoint or caching. |
+| Brawl Stars | `BRAWL_STARS_API_KEY` | Official developer key, sent as `Authorization: Bearer <key>`; no token endpoint or caching. This remains the top-priority source for verification, sync and stats. |
+| BrawlTools | `BRAWLTOOLS_API_KEY` | Optional, separate key used only for `/me image` enhancement via `X-API-Key`. Never combine it with `BRAWL_STARS_API_KEY`. |
+| BrawlTools | `BRAWLTOOLS_BASE_URL` | Optional base URL override (default `https://api.brawltools.net`). |
+| BrawlTools | `BRAWLTOOLS_TIMEOUT_MS` | Optional per-request timeout in ms (default `8000`, clamped to `1`–`60000`). |
 | Brawl Stars | `BRAWL_STARS_BASE_URL` | API base URL (default `https://api.brawlstars.com/v1`). |
 | Brawl Stars | `SYNC_INTERVAL_MINUTES` | Sync cadence in minutes (default `15`, clamped to `1`–`1440`). |
 | Brawl Stars | `BRAWL_STARS_MIN_INTERVAL_MS` | Minimum delay between Brawl Stars API requests in ms (default `150`). |
@@ -52,6 +55,16 @@ Variables (from `.env.example`):
 | Discord | `DISCORD_NOTIFICATION_CHANNEL_ID` | Optional channel for membership-change notifications; blank disables them. |
 
 Only `NEXT_PUBLIC_*` is exposed to browsers. Keep every other value server-side.
+
+### Optional BrawlTools image enhancement
+
+BrawlHub always loads the player through the official Brawl Stars API first. For `/me image`, it then *optionally* asks BrawlTools for a matching preset image:
+
+- profile → Classic Player Image, brawler → Detailed Brawler, rank → Brawler Ranks, trophies → Brawler Trophy, highest → Highest Trophy, season → Season Progress.
+- `history` stays local because its data comes from official stored snapshots.
+- A successful BrawlTools image is converted to PNG and credited with `Image by BrawlTools` in the message.
+- Any failure — missing key, rate limit, daily/monthly quota, invalid response, network error — returns the existing locally rendered image silently. BrawlTools is never a hard dependency.
+- The free tier works without a key, but a separate `BRAWLTOOLS_API_KEY` raises the limits. Keep it in its own variable and never log it.
 
 ## Discord developer portal steps
 

@@ -2,27 +2,38 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatInputCommandInteraction } from 'discord.js';
 import { SAFE_USER_ERROR } from '../discord/errors';
 
-const mocks = vi.hoisted(() => ({
-  service: {
-    loadPlayerProfile: vi.fn(),
-    loadPlayerHistory: vi.fn(),
-    loadPlayerBattles: vi.fn(),
-    loadPlayerBrawlers: vi.fn(),
-    searchPlayers: vi.fn(),
-  },
-  verification: {
-    findVerifiedPlayerForDiscordUser: vi.fn(),
-    listLinkedAccounts: vi.fn(),
-  },
-  assets: {
-    resolvePlayerIconUrl: vi.fn(async (_iconId: number | null): Promise<string | null> => null),
-    resolveBrawlerPortraitUrl: vi.fn(async (_name: string | null): Promise<string | null> => null),
-  },
-  card: {
-    buildPlayerCardImage: vi.fn(async (): Promise<Buffer> => Buffer.from('fake-png')),
-  },
-}));
+const mocks = vi.hoisted(() => {
+  const fetchPlayerImage = vi.fn(async (): Promise<Buffer | null> => null);
+  return {
+    service: {
+      loadPlayerProfile: vi.fn(),
+      loadPlayerHistory: vi.fn(),
+      loadPlayerBattles: vi.fn(),
+      loadPlayerBrawlers: vi.fn(),
+      searchPlayers: vi.fn(),
+    },
+    verification: {
+      findVerifiedPlayerForDiscordUser: vi.fn(),
+      listLinkedAccounts: vi.fn(),
+    },
+    assets: {
+      resolvePlayerIconUrl: vi.fn(async (_iconId: number | null): Promise<string | null> => null),
+      resolveBrawlerPortraitUrl: vi.fn(async (_name: string | null): Promise<string | null> => null),
+    },
+    card: {
+      buildPlayerCardImage: vi.fn(async (): Promise<Buffer> => Buffer.from('fake-png')),
+    },
+    brawltools: {
+      brawlToolsImageOptionForMode: vi.fn((mode: string): number | null =>
+        mode === 'profile' ? 1 : null,
+      ),
+      createBrawlToolsClient: vi.fn(() => ({ fetchPlayerImage })),
+      fetchPlayerImage,
+    },
+  };
+});
 
+vi.mock('../brawltools/client.js', () => mocks.brawltools);
 vi.mock('../players/service', () => mocks.service);
 vi.mock('../config.js', () => ({
   getBotConfig: vi.fn(() => ({
@@ -110,6 +121,10 @@ beforeEach(() => {
   mocks.assets.resolvePlayerIconUrl.mockResolvedValue(null);
   mocks.assets.resolveBrawlerPortraitUrl.mockResolvedValue(null);
   mocks.card.buildPlayerCardImage.mockResolvedValue(Buffer.from('fake-png'));
+  mocks.brawltools.brawlToolsImageOptionForMode.mockImplementation((mode: string) =>
+    mode === 'profile' ? 1 : null,
+  );
+  mocks.brawltools.fetchPlayerImage.mockResolvedValue(null);
 });
 
 describe('/me image', () => {
@@ -163,6 +178,41 @@ describe('/me image', () => {
     expect(reply.files).toHaveLength(1);
     expect(reply.files[0].name).toBe('brawlhub-2C0Y.png');
     expect(reply.content).toContain('Alpha');
+  });
+
+  it('uses the BrawlTools image with credit when the optional enhancer succeeds', async () => {
+    mocks.brawltools.fetchPlayerImage.mockResolvedValueOnce(Buffer.from('brawltools-png'));
+    const interaction = chatInteraction({ tag: '#2c0y' });
+
+    await handleMeImage(interaction);
+
+    expect(mocks.service.loadPlayerProfile).toHaveBeenCalledOnce();
+    expect(mocks.brawltools.createBrawlToolsClient).toHaveBeenCalledOnce();
+    expect(mocks.brawltools.fetchPlayerImage).toHaveBeenCalledWith('#2c0y', 1);
+    expect(mocks.card.buildPlayerCardImage).not.toHaveBeenCalled();
+    expect(payload(interaction).content).toContain('Image by BrawlTools');
+    expect(payload(interaction).files[0].name).toBe('brawlhub-2C0Y.png');
+  });
+
+  it('falls back to the local image when BrawlTools is unavailable', async () => {
+    mocks.brawltools.fetchPlayerImage.mockResolvedValueOnce(null);
+    const interaction = chatInteraction({ tag: '#2c0y' });
+
+    await handleMeImage(interaction);
+
+    expect(mocks.card.buildPlayerCardImage).toHaveBeenCalledOnce();
+    expect(payload(interaction).content).not.toContain('BrawlTools');
+    expect(payload(interaction).files[0].name).toBe('brawlhub-2C0Y.png');
+  });
+
+  it('does not call BrawlTools for local-only image modes', async () => {
+    const interaction = chatInteraction({ tag: '#2c0y', mode: 'history' });
+
+    await handleMeImage(interaction);
+
+    expect(mocks.brawltools.createBrawlToolsClient).not.toHaveBeenCalled();
+    expect(mocks.brawltools.fetchPlayerImage).not.toHaveBeenCalled();
+    expect(mocks.card.buildPlayerCardImage).toHaveBeenCalledOnce();
   });
 
   it('refuses an explicit tag when the caller is not verified', async () => {
