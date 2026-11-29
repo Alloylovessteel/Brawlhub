@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   getPlayer: vi.fn(),
   pickIcon: vi.fn(),
   handlers: {} as Record<string, (payload: unknown) => QueryResponse>,
+  insertedVerifications: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock('@brawlhub/database', () => {
@@ -121,6 +122,12 @@ const TARGET_ICON = {
   imageUrl: 'https://cdn.brawlify.com/profile-icons/regular/28000016.png',
 };
 
+function recordInsert(payload: unknown): void {
+  if (payload !== null && typeof payload === 'object') {
+    mocks.insertedVerifications.push(payload as Record<string, unknown>);
+  }
+}
+
 function setDefaultHandlers(): void {
   mocks.handlers = {
     'profiles:select': () => ({ data: { id: 'profile-1' }, error: null }),
@@ -129,13 +136,17 @@ function setDefaultHandlers(): void {
       error: null,
     }),
     'player_verifications:select': () => ({ data: null, error: null }),
-    'player_verifications:insert': () => ({ data: null, error: null }),
+    'player_verifications:insert': (payload) => {
+      recordInsert(payload);
+      return { data: null, error: null };
+    },
   };
 }
 
 beforeEach(() => {
   clearVerificationChallengesForTests();
   vi.clearAllMocks();
+  mocks.insertedVerifications = [];
   setDefaultHandlers();
   mocks.getPlayer.mockResolvedValue({
     name: 'Alpha',
@@ -291,5 +302,87 @@ describe('startVerification active challenge handling', () => {
       currentIconId: TARGET_ICON.id,
     });
     expect(getVerificationChallenge({ discordUserId: DISCORD_USER_ID })).toBeNull();
+  });
+
+  it('stores the first verified account as main', async () => {
+    expect((await startVerification({
+      discordUserId: DISCORD_USER_ID,
+      tagInput: `#${TAG}`,
+    })).ok).toBe(true);
+    mocks.getPlayer.mockResolvedValue({
+      name: 'Alpha',
+      trophies: 100,
+      icon: { id: TARGET_ICON.id },
+    });
+
+    const result = await checkVerification({ discordUserId: DISCORD_USER_ID });
+
+    expect(result).toMatchObject({ ok: true, status: 'verified' });
+    expect(mocks.insertedVerifications).toHaveLength(1);
+    expect(mocks.insertedVerifications[0]).toMatchObject({
+      profile_id: 'profile-1',
+      player_id: 'player-1',
+      method: 'api_snapshot',
+      is_main: true,
+    });
+  });
+
+  it('stores a later verified account as an alt when a main already exists', async () => {
+    mocks.handlers['player_verifications:select'] = () => ({
+      data: [{
+        id: 'v-existing',
+        player_id: 'player-existing',
+        is_main: true,
+        method: 'api_snapshot',
+        verified_at: '2026-01-01T00:00:00.000Z',
+        player: { tag: TAG, name: 'Existing' },
+      }],
+      error: null,
+    });
+    expect((await startVerification({
+      discordUserId: DISCORD_USER_ID,
+      tagInput: `#${TAG}`,
+    })).ok).toBe(true);
+    mocks.getPlayer.mockResolvedValue({
+      name: 'Alpha',
+      trophies: 100,
+      icon: { id: TARGET_ICON.id },
+    });
+
+    const result = await checkVerification({ discordUserId: DISCORD_USER_ID });
+
+    expect(result).toMatchObject({ ok: true, status: 'verified' });
+    expect(mocks.insertedVerifications).toHaveLength(1);
+    expect(mocks.insertedVerifications[0]).toMatchObject({
+      player_id: 'player-1',
+      is_main: false,
+    });
+  });
+
+  it('retries as an alt when a concurrent verification claims the main slot', async () => {
+    expect((await startVerification({
+      discordUserId: DISCORD_USER_ID,
+      tagInput: `#${TAG}`,
+    })).ok).toBe(true);
+    mocks.getPlayer.mockResolvedValue({
+      name: 'Alpha',
+      trophies: 100,
+      icon: { id: TARGET_ICON.id },
+    });
+    let attempts = 0;
+    mocks.handlers['player_verifications:insert'] = (payload) => {
+      recordInsert(payload);
+      attempts += 1;
+      return attempts === 1
+        ? { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' } }
+        : { data: null, error: null };
+    };
+
+    const result = await checkVerification({ discordUserId: DISCORD_USER_ID });
+
+    expect(result).toMatchObject({ ok: true, status: 'verified' });
+    expect(attempts).toBe(2);
+    expect(mocks.insertedVerifications[0]).toMatchObject({ is_main: true });
+    expect(mocks.insertedVerifications[1]).toMatchObject({ is_main: false });
   });
 });

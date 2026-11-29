@@ -1141,6 +1141,11 @@ export async function checkVerification(
     }
 
     const db = createTrustedClient();
+    const existingLinks = await readActiveLinks(challenge.profileId, db);
+    // Treat the first verified account as main unless the profile already has
+    // an explicit main. Staff links and revocation follow the same default.
+    const isMain = !existingLinks.some((link) => link.isMain);
+    const verifiedAt = new Date().toISOString();
     const evidence = JSON.stringify({
       type: 'discord_icon_challenge',
       discordUserId: input.discordUserId,
@@ -1149,20 +1154,23 @@ export async function checkVerification(
       targetIconId: challenge.targetIconId,
       targetIconName: challenge.targetIconName,
       toIconId: currentIconId,
-      verifiedAt: new Date().toISOString(),
+      verifiedAt,
     });
-    const { error } = await db.from('player_verifications').insert({
+    const insertVerification = (main: boolean) => db.from('player_verifications').insert({
       profile_id: challenge.profileId,
       player_id: challenge.playerDbId,
       status: 'active',
       method: 'api_snapshot',
+      verified_at: verifiedAt,
+      is_main: main,
       evidence,
     });
-    if (error) {
-      if (isUniqueViolation(error)) {
-        const existing = await findActiveVerificationForPlayer(challenge.playerDbId);
+    let { error } = await insertVerification(isMain);
+    if (isUniqueViolation(error)) {
+      const existing = await findActiveVerificationForPlayer(challenge.playerDbId);
+      if (existing !== null) {
         await finishChallenge(challenge);
-        if (existing?.profileId === challenge.profileId) {
+        if (existing.profileId === challenge.profileId) {
           return {
             ok: false,
             code: 'already-verified-self',
@@ -1175,6 +1183,12 @@ export async function checkVerification(
           message: `${challenge.playerName} (${formatTag(challenge.playerTag)}) is already verified to a different BrawlHub account. If this is your account, contact staff for help.`,
         };
       }
+      // A concurrent verification may have claimed the single main slot first.
+      // This player is new, so retry as an alt instead of losing the link.
+      const retry = await insertVerification(false);
+      error = retry.error;
+    }
+    if (error) {
       return {
         ok: false,
         code: 'db-error',
