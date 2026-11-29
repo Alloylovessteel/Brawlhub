@@ -27,6 +27,17 @@ describe('pagination helpers', () => {
     });
   });
 
+  it('treats a NaN page as page one', () => {
+    expect(paginate(['a', 'b', 'c'], Number.NaN, 2)).toMatchObject({
+      items: ['a', 'b'],
+      page: 1,
+      pageCount: 2,
+      total: 3,
+      start: 1,
+      end: 2,
+    });
+  });
+
   it('round-trips pagination custom IDs', () => {
     const customId = paginationCustomId('club-members', 4);
     expect(customId).toBe('club-members:page:4');

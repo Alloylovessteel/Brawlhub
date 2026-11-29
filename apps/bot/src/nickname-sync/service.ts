@@ -176,8 +176,25 @@ function requireSnowflake(value: string, label: string): string {
   return trimmed;
 }
 
+/** Segment by grapheme so joined emoji and other clusters are never cut in half. */
+const graphemeSegmenter =
+  typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+
 function truncate(value: string, limit: number): string {
-  return Array.from(value).slice(0, limit).join('');
+  if (limit <= 0) return '';
+  if (graphemeSegmenter === null) return Array.from(value).slice(0, limit).join('');
+
+  let result = '';
+  let codePoints = 0;
+  for (const { segment } of graphemeSegmenter.segment(value)) {
+    const width = Array.from(segment).length;
+    if (codePoints + width > limit) break;
+    result += segment;
+    codePoints += width;
+  }
+  return result;
 }
 
 /** Strip control characters, mentions and formatting tokens from user-supplied text. */
@@ -209,10 +226,10 @@ function normalizePlayerName(value: string | null): string | null {
 export function formatNickname(prefix: string | null, playerName: string): string {
   const name = normalizePlayerName(playerName) ?? 'BrawlHub member';
   const cleanPrefix = normalizePrefix(prefix);
-  if (cleanPrefix === null) return truncate(name, DISCORD_NICKNAME_LIMIT);
+  if (cleanPrefix === null) return truncate(name, DISCORD_NICKNAME_LIMIT).trimEnd();
 
   const roomForName = Math.max(0, DISCORD_NICKNAME_LIMIT - Array.from(cleanPrefix).length - 1);
-  const shortName = truncate(name, roomForName);
+  const shortName = truncate(name, roomForName).trimEnd();
   return shortName === '' ? cleanPrefix : `${cleanPrefix} ${shortName}`;
 }
 

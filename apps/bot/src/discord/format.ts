@@ -1,8 +1,12 @@
 /** Small, pure helpers for safe Discord embed formatting. */
 
-/** Escape characters that would otherwise alter Discord markdown. */
+/**
+ * Escape characters that would otherwise alter Discord markdown or create a
+ * masked link. Player and club names are user-supplied, so brackets and
+ * parentheses must be escaped before a name is placed inside a link label.
+ */
 export function escapeMarkdown(value: string): string {
-  return value.replace(/([\\`*_~|>`])/g, '\\$1');
+  return value.replace(/([\\`*_~|>\[\]()])/g, '\\$1');
 }
 
 /** Format an integer with thousands separators. Returns null for unusable values. */

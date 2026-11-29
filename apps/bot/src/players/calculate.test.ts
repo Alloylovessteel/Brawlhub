@@ -56,6 +56,16 @@ describe('player calculations', () => {
     expect(highestRecordedTrophies([], null)).toBeNull();
   });
 
+  it('finds the maximum on very large snapshot lists without spreading them', () => {
+    const points = Array.from({ length: 200_000 }, () => ({
+      capturedAt: '2026-11-18T00:00:00.000Z',
+      trophies: 1_000,
+    }));
+
+    expect(highestRecordedTrophies(points, null)).toBe(1_000);
+    expect(highestRecordedTrophies(points, 1_500)).toBe(1_500);
+  });
+
   it('computes duration only when both membership dates exist', () => {
     expect(
       membershipDurationMs('2026-10-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z'),

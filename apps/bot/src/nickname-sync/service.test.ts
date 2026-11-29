@@ -469,6 +469,22 @@ describe('nickname formatting', () => {
     expect(formatNickname('[ABC]', 'Alpha')).toBe('[ABC] Alpha');
     expect(formatNickname('[ABC]', 'A Very Long Brawl Stars Name')).toHaveLength(32);
   });
+
+  it('does not leave a trailing space when truncation lands after one', () => {
+    expect(formatNickname('[ABC]', 'Super Mega Player Name Is Long X'))
+      .toBe('[ABC] Super Mega Player Name Is');
+    expect(formatNickname(null, 'Super Mega Player Name Is Long X Y'))
+      .toBe('Super Mega Player Name Is Long X');
+  });
+
+  it('keeps joined emoji intact while staying within 32 code points', () => {
+    const family = '👨\u200d👩\u200d👧\u200d👦';
+    const result = formatNickname(null, family.repeat(5));
+
+    expect(result).toBe(family.repeat(4));
+    expect(Array.from(result).length).toBeLessThanOrEqual(32);
+    expect(result.endsWith('\u200d')).toBe(false);
+  });
 });
 
 describe('loadGuildNicknameSettings', () => {

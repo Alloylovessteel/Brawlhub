@@ -60,12 +60,12 @@ export function highestRecordedTrophies(
   points: readonly PlayerHistoryPoint[],
   fallback: number | null,
 ): number | null {
-  const values = points
-    .map((point) => finiteNumber(point.trophies))
-    .filter((value): value is number => value !== null);
-  const stored = finiteNumber(fallback);
-  if (stored !== null) values.push(stored);
-  return values.length === 0 ? null : Math.max(...values);
+  let highest = finiteNumber(fallback);
+  for (const point of points) {
+    const value = finiteNumber(point.trophies);
+    if (value !== null && (highest === null || value > highest)) highest = value;
+  }
+  return highest;
 }
 
 /** Calculate snapshot-backed progression for a player at a known snapshot time. */

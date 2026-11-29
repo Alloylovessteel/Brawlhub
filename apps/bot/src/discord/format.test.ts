@@ -37,5 +37,21 @@ describe('embed formatting helpers', () => {
   it('escapes markdown in player names', () => {
     expect(formatPlayerLink('A|B', '#TAG', undefined)).toBe('A\\|B');
     expect(escapeMarkdown('a_b*c')).toBe('a\\_b\\*c');
+    expect(escapeMarkdown('`a` [b] (c)')).toBe('\\`a\\` \\[b\\] \\(c\\)');
+  });
+
+  it('cannot let a player name escape its link label', () => {
+    expect(
+      formatPlayerLink(
+        'Bob](https://evil.example)[x',
+        '#ABC123',
+        'https://brawlify.com/stats/profile/{tag}',
+      ),
+    ).toBe(
+      '[Bob\\]\\(https://evil.example\\)\\[x](https://brawlify.com/stats/profile/ABC123)',
+    );
+    expect(escapeMarkdown('[click](https://evil.example)')).toBe(
+      '\\[click\\]\\(https://evil.example\\)',
+    );
   });
 });

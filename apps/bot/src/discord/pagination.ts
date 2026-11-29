@@ -15,10 +15,13 @@ export interface Page<T> {
 
 /** Split a list into a bounded, one-based page. */
 export function paginate<T>(items: readonly T[], page: number, pageSize: number): Page<T> {
-  const safePageSize = Math.max(1, Math.floor(pageSize));
+  const safePageSize = Math.max(1, Math.floor(Number.isNaN(pageSize) ? 1 : pageSize));
   const total = items.length;
   const pageCount = Math.max(1, Math.ceil(total / safePageSize));
-  const safePage = Math.min(Math.max(1, Math.floor(page)), pageCount);
+  const safePage = Math.min(
+    Math.max(1, Math.floor(Number.isNaN(page) ? 1 : page)),
+    pageCount,
+  );
   const start = (safePage - 1) * safePageSize;
   const end = Math.min(start + safePageSize, total);
 
