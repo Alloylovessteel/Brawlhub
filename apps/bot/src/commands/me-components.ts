@@ -17,6 +17,7 @@ import {
 } from '../discord/pagination';
 import { resolveBrawlerPortraitUrl, resolvePlayerIconUrl } from '../metadata/assets.js';
 import { buildMeImageReply } from './me-image.js';
+import { ME_IMAGE_MODE_CHOICES, type MeImageMode } from './me-image-modes.js';
 import {
   parseMeImageSelectCustomId,
   selectedMeImageMode,
@@ -406,6 +407,12 @@ async function respondInvalidControl(interaction: CommandComponentInteraction): 
   });
 }
 
+/** Short status shown immediately while a preset's image is being prepared. */
+function imagePreparingStatus(mode: MeImageMode): string {
+  const choice = ME_IMAGE_MODE_CHOICES.find((entry) => entry.value === mode);
+  return `Preparing ${choice?.name ?? 'Player Profile'}…`;
+}
+
 /** Rebuild a posted `/me image` card from the dropdown's verified selection. */
 async function handleMeImageSelection(
   interaction: CommandComponentInteraction,
@@ -426,7 +433,16 @@ async function handleMeImageSelection(
   }
 
   try {
-    await interaction.deferUpdate();
+    if (!interaction.deferred && !interaction.replied) await interaction.deferUpdate();
+    // The first fetch of a preset can take a few seconds. Replace the old card
+    // with a plain status first so the click is visibly acknowledged.
+    await interaction.editReply({
+      content: imagePreparingStatus(mode),
+      embeds: [],
+      components: [],
+      attachments: [],
+      allowedMentions: { parse: [] },
+    });
     const resolved = await resolveVerifiedTagForUser(interaction.user.id, action.tag);
     if (resolved.kind !== 'ok') {
       await interaction.editReply({

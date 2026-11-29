@@ -37,6 +37,7 @@ Variables (from `.env.example`):
 | BrawlTools | `BRAWLTOOLS_BASE_URL` | Optional API base URL override (default `https://api.brawltools.net`). |
 | BrawlTools | `BRAWLTOOLS_CDN_BASE_URL` | Optional secondary static-asset CDN base URL (default `https://cdn.brawltools.net`). |
 | BrawlTools | `BRAWLTOOLS_TIMEOUT_MS` | Optional per-request timeout in ms (default `8000`, clamped to `1`–`60000`). |
+| BrawlTools | `BRAWLTOOLS_IMAGE_CACHE_TTL_MS` | Optional in-process cache TTL for successful images in ms (default `120000`, clamped to `0`–`600000`; `0` disables). |
 | Brawl Stars | `BRAWL_STARS_BASE_URL` | API base URL (default `https://api.brawlstars.com/v1`). |
 | Brawl Stars | `SYNC_INTERVAL_MINUTES` | Sync cadence in minutes (default `15`, clamped to `1`–`1440`). |
 | Brawl Stars | `BRAWL_STARS_MIN_INTERVAL_MS` | Minimum delay between Brawl Stars API requests in ms (default `150`). |
@@ -69,7 +70,7 @@ BrawlHub always loads players, clubs, verification and reports from the official
 - `/clubs overview style:image|chart`, the club details Chart button, and `/clubs compare view:…` post an in-message dropdown to switch club visuals/views without retyping the command. The menu is bound to the invoking guild and user; DMs stay component-free.
 - Club-log PNGs stay local because BrawlTools has no equivalent for the per-member roster digest.
 - Static assets fall back to `https://cdn.brawltools.net` only when BrawlAPI misses or returns its internal Brawlify fallback: player icons, club badges, brawler portraits, map art, star powers, gadgets, hypercharges and gears.
-- A successful BrawlTools image is converted to PNG and credited with `Image by BrawlTools`; JSON context is labelled as BrawlTools data.
+- A successful BrawlTools image is converted to PNG, briefly cached in process, and credited with `Image by BrawlTools`; JSON context is labelled as BrawlTools data. Switching `/me image` presets shows an immediate preparing status while the first fetch runs.
 - Any failure — rate limit, daily quota, invalid response, network error — returns the existing stored/local data silently. BrawlTools is never a hard dependency.
 - The free tier works without a key, but a separate `BRAWLTOOLS_API_KEY` raises the limits. Keep it in its own variable and never log it.
 

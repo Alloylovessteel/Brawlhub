@@ -17,6 +17,11 @@ const DEFAULT_BASE_URL = 'https://api.brawltools.net';
 const DEFAULT_CDN_BASE_URL = 'https://cdn.brawltools.net';
 const DEFAULT_TIMEOUT_MS = 8000;
 const MAX_TIMEOUT_MS = 60_000;
+/** BrawlTools generally caches upstream data for about two minutes. */
+const DEFAULT_IMAGE_CACHE_TTL_MS = 120_000;
+const MAX_IMAGE_CACHE_TTL_MS = 600_000;
+const MAX_IMAGE_CACHE_ENTRIES = 48;
+const MAX_IMAGE_CACHE_BYTES = 64 * 1024 * 1024;
 const MAX_JSON_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const MAX_INPUT_PIXELS = 24_000_000;
@@ -83,6 +88,73 @@ function readTimeoutMs(): number {
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_TIMEOUT_MS;
   return Math.min(MAX_TIMEOUT_MS, Math.max(1, Math.trunc(parsed)));
+}
+
+function readImageCacheTtlMs(): number {
+  const raw = readEnv('BRAWLTOOLS_IMAGE_CACHE_TTL_MS');
+  if (raw === undefined) return DEFAULT_IMAGE_CACHE_TTL_MS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_IMAGE_CACHE_TTL_MS;
+  return Math.min(MAX_IMAGE_CACHE_TTL_MS, Math.trunc(parsed));
+}
+
+/**
+ * Successful BrawlTools images are reused briefly. This avoids a second
+ * multi-second image generation round-trip when a member switches presets on
+ * the same posted card. Failures are never cached.
+ */
+const imageCache = new Map<string, { expiresAt: number; image: Buffer }>();
+let imageCacheBytes = 0;
+
+export function clearBrawlToolsImageCache(): void {
+  imageCache.clear();
+  imageCacheBytes = 0;
+}
+
+function imageCacheKey(
+  baseUrl: string,
+  path: string,
+  query: Readonly<Record<string, number | string | null | undefined>>,
+  keyed: boolean,
+): string {
+  return `${baseUrl}|${path}|${JSON.stringify(query)}|${keyed ? 'keyed' : 'anon'}`;
+}
+
+function pruneImageCache(): void {
+  while (
+    imageCache.size > MAX_IMAGE_CACHE_ENTRIES ||
+    imageCacheBytes > MAX_IMAGE_CACHE_BYTES
+  ) {
+    const oldest = imageCache.entries().next().value;
+    if (oldest === undefined) break;
+    imageCache.delete(oldest[0]);
+    imageCacheBytes -= oldest[1].image.byteLength;
+  }
+}
+
+function readImageCache(key: string): Buffer | null {
+  const hit = imageCache.get(key);
+  if (hit === undefined) return null;
+  if (hit.expiresAt <= Date.now()) {
+    imageCache.delete(key);
+    imageCacheBytes -= hit.image.byteLength;
+    return null;
+  }
+  return Buffer.from(hit.image);
+}
+
+function writeImageCache(key: string, image: Buffer): void {
+  const ttl = readImageCacheTtlMs();
+  if (ttl === 0) return;
+  const existing = imageCache.get(key);
+  if (existing !== undefined) {
+    imageCache.delete(key);
+    imageCacheBytes -= existing.image.byteLength;
+  }
+  const copy = Buffer.from(image);
+  imageCache.set(key, { expiresAt: Date.now() + ttl, image: copy });
+  imageCacheBytes += copy.byteLength;
+  pruneImageCache();
 }
 
 function redact(message: string, secret: string | undefined): string {
@@ -303,6 +375,12 @@ export function createBrawlToolsClient(options: BrawlToolsClientOptions = {}): B
     query: Readonly<Record<string, number | string | null | undefined>>,
     label: string,
   ): Promise<Buffer | null> {
+    // Only successful, validated PNGs are cached. The key includes the base URL
+    // and whether a key was configured, but never the secret itself.
+    const cacheKey = imageCacheKey(baseUrl, path, query, apiKey !== undefined);
+    const cached = readImageCache(cacheKey);
+    if (cached !== null) return cached;
+
     const response = await get(path, query, label);
     if (response === null) return null;
     const contentType = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase();
@@ -320,7 +398,9 @@ export function createBrawlToolsClient(options: BrawlToolsClientOptions = {}): B
         });
         return null;
       }
-      return await sharp(bytes, { limitInputPixels: MAX_INPUT_PIXELS }).png().toBuffer();
+      const png = await sharp(bytes, { limitInputPixels: MAX_INPUT_PIXELS }).png().toBuffer();
+      writeImageCache(cacheKey, png);
+      return png;
     } catch (error) {
       logger.warn(`BrawlTools ${label} image failed; using local image`, {
         error: redact(error instanceof Error ? error.message : String(error), apiKey),

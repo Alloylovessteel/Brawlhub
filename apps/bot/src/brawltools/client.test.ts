@@ -3,6 +3,7 @@ import sharp from 'sharp';
 import {
   brawlToolsChartOptionForMode,
   brawlToolsImageOptionForMode,
+  clearBrawlToolsImageCache,
   createBrawlToolsClient,
 } from './client.js';
 
@@ -24,6 +25,8 @@ afterEach(() => {
   delete process.env.BRAWLTOOLS_BASE_URL;
   delete process.env.BRAWLTOOLS_CDN_BASE_URL;
   delete process.env.BRAWLTOOLS_TIMEOUT_MS;
+  delete process.env.BRAWLTOOLS_IMAGE_CACHE_TTL_MS;
+  clearBrawlToolsImageCache();
 });
 
 describe('BrawlTools option maps', () => {
@@ -72,6 +75,54 @@ describe('createBrawlToolsClient', () => {
     expect(url).toBe('https://api.example.test/players/%232C0Y/image?option=1');
     expect(url).not.toContain('bt-secret');
     expect((init.headers as Record<string, string>)['X-API-Key']).toBe('bt-secret');
+  });
+
+  it('reuses a successful image for repeated preset requests', async () => {
+    const fetchFn = vi.fn(async () => response(await pngBytes()));
+    const client = createBrawlToolsClient({
+      apiKey: null,
+      baseUrl: 'https://cache.example.test',
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+
+    const first = await client.fetchPlayerImage('#2c0y', 10);
+    const second = await client.fetchPlayerImage('2C0Y', 10);
+
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(second).toEqual(first);
+    expect(fetchFn).toHaveBeenCalledOnce();
+  });
+
+  it('does not cache failed image requests', async () => {
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValueOnce(response('rate limit', 429, 'application/json'))
+      .mockResolvedValueOnce(response(await pngBytes()));
+    const client = createBrawlToolsClient({
+      apiKey: null,
+      baseUrl: 'https://cache-failure.example.test',
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+
+    await expect(client.fetchPlayerImage('2C0Y', 10)).resolves.toBeNull();
+    await expect(client.fetchPlayerImage('2C0Y', 10)).resolves.not.toBeNull();
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('can disable the image cache with a zero TTL', async () => {
+    process.env.BRAWLTOOLS_IMAGE_CACHE_TTL_MS = '0';
+    const fetchFn = vi.fn(async () => response(await pngBytes()));
+    const client = createBrawlToolsClient({
+      apiKey: null,
+      baseUrl: 'https://cache-disabled.example.test',
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+
+    await client.fetchPlayerImage('2C0Y', 10);
+    await client.fetchPlayerImage('2C0Y', 10);
+
+    expect(fetchFn).toHaveBeenCalledTimes(2);
   });
 
   it('returns null on rate limits and quota failures so callers keep the local image', async () => {

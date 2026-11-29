@@ -100,7 +100,8 @@ interface ReplyPayload {
 }
 
 function editPayload(interaction: ChatInputCommandInteraction | CommandComponentInteraction): ReplyPayload {
-  return (interaction.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as ReplyPayload;
+  const calls = (interaction.editReply as ReturnType<typeof vi.fn>).mock.calls;
+  return calls.at(-1)?.[0] as ReplyPayload;
 }
 
 function customIds(payload: ReplyPayload): string[] {
@@ -335,6 +336,14 @@ describe('interactive /me', () => {
     await handleMeComponent(click);
 
     expect(click.deferUpdate).toHaveBeenCalledOnce();
+    const edits = (click.editReply as ReturnType<typeof vi.fn>).mock.calls;
+    expect(edits[0]?.[0]).toMatchObject({
+      content: 'Preparing Season Progress…',
+      embeds: [],
+      components: [],
+      attachments: [],
+      allowedMentions: { parse: [] },
+    });
     expect(mocks.verification.findVerifiedPlayerForDiscordUser).toHaveBeenCalledWith(USER_ID);
     expect(mocks.image.buildMeImageReply).toHaveBeenCalledWith({
       guildId: GUILD_ID,
