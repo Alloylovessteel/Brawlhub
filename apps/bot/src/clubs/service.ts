@@ -72,6 +72,22 @@ interface LiveClubFetchResult {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const liveClubCache = new Map<string, { expiresAt: number; result: LiveClubFetchResult }>();
+const LIVE_CLUB_CACHE_MAX_ENTRIES = 500;
+
+function rememberLiveClub(
+  cacheKey: string,
+  entry: { expiresAt: number; result: LiveClubFetchResult },
+): void {
+  const now = Date.now();
+  for (const [key, value] of liveClubCache) {
+    if (value.expiresAt <= now) liveClubCache.delete(key);
+  }
+  if (!liveClubCache.has(cacheKey) && liveClubCache.size >= LIVE_CLUB_CACHE_MAX_ENTRIES) {
+    const oldest = liveClubCache.keys().next();
+    if (oldest.done !== true) liveClubCache.delete(oldest.value);
+  }
+  liveClubCache.set(cacheKey, entry);
+}
 
 /** Clear the in-process live club cache. Useful after API credential changes. */
 export function clearClubLiveCache(): void {
@@ -671,7 +687,7 @@ async function fetchLiveClub(
   if (useCache) {
     const policy = readOfficialCachePolicy();
     const ttlMs = result.issue === null ? policy.successTtlMs : policy.negativeTtlMs;
-    liveClubCache.set(cacheKey, { expiresAt: now.getTime() + ttlMs, result });
+    rememberLiveClub(cacheKey, { expiresAt: now.getTime() + ttlMs, result });
   }
   return result;
 }

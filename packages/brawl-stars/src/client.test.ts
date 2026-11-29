@@ -96,6 +96,26 @@ describe('createBrawlStarsClient', () => {
     expect(throttleDelays[0] ?? 0).toBeGreaterThan(0);
   });
 
+  it('caps an oversized Retry-After delay', async () => {
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ reason: 'slow down' }, 429, { 'retry-after': '3600' }))
+      .mockResolvedValueOnce(jsonResponse(playerBody));
+    const sleepFn = vi.fn(async () => {});
+    const client = createBrawlStarsClient({
+      apiKey: API_KEY,
+      baseUrl: BASE_URL,
+      fetchFn,
+      sleepFn,
+      minIntervalMs: 0,
+    });
+
+    await client.getPlayer('#g2p9');
+
+    expect(sleepFn).toHaveBeenCalledTimes(1);
+    expect(sleepFn).toHaveBeenCalledWith(30_000);
+  });
+
   it('accepts a player profile whose official API club reference is empty', async () => {
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
       jsonResponse({ ...playerBody, club: {} }),

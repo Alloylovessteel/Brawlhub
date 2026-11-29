@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Routes, SlashCommandBuilder, type Interaction } from 'discord.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -173,6 +176,7 @@ describe('registerCommands', () => {
       token: 'test-token',
       clientId: CLIENT_ID,
       guildId: PRIMARY_GUILD_ID,
+      registrationStatePath: null,
     });
 
     expect(get).toHaveBeenCalledWith(Routes.userGuilds());
@@ -198,6 +202,7 @@ describe('registerCommands', () => {
       token: 'test-token',
       clientId: CLIENT_ID,
       guildId: PRIMARY_GUILD_ID,
+      registrationStatePath: null,
     });
 
     expect(put.mock.calls.map(([route]) => route)).toEqual([
@@ -205,6 +210,30 @@ describe('registerCommands', () => {
       Routes.applicationGuildCommands(CLIENT_ID, PRIMARY_GUILD_ID),
     ]);
     expect(put.mock.calls[1]?.[1].body).toEqual([]);
+  });
+
+  it('skips registration when the command body is unchanged', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'brawlhub-command-state-'));
+    const registrationStatePath = join(directory, 'commands.json');
+    try {
+      const { rest, put } = registrar();
+      const options = {
+        rest,
+        token: 'test-token',
+        clientId: CLIENT_ID,
+        guildId: PRIMARY_GUILD_ID,
+        registrationStatePath,
+      };
+
+      await registerCommands(options);
+      expect(put).toHaveBeenCalledTimes(3);
+
+      put.mockClear();
+      await registerCommands(options);
+      expect(put).not.toHaveBeenCalled();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it('leaves guild commands untouched when global registration fails', async () => {
@@ -216,6 +245,7 @@ describe('registerCommands', () => {
       token: 'test-token',
       clientId: CLIENT_ID,
       guildId: PRIMARY_GUILD_ID,
+      registrationStatePath: null,
     });
 
     expect(put).toHaveBeenCalledTimes(1);
@@ -265,6 +295,17 @@ describe('dispatchInteraction', () => {
     await dispatchInteraction(interaction, [command('clubs', { handleComponent })]);
     expect(handleComponent).toHaveBeenCalledWith(interaction);
     expect((interaction as { customId: string }).customId).toBe('club-members:page:2:TAG');
+  });
+
+  it('replies to components that no longer have a matching handler', async () => {
+    const interaction = buttonInteraction('retired-menu:page:2');
+
+    await dispatchInteraction(interaction, [command('clubs')]);
+
+    expect((interaction as unknown as { reply: ReturnType<typeof vi.fn> }).reply).toHaveBeenCalledWith({
+      content: 'This menu has expired. Run the command again.',
+      flags: 64,
+    });
   });
 
   it('never exposes raw errors to Discord', async () => {

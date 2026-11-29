@@ -106,6 +106,19 @@ const EVENT_SELECT =
   'to_club:clubs!membership_events_to_club_id_fkey(id, tag, name)';
 
 const playerApiCache = new Map<string, { expiresAt: number; profile: Player }>();
+const PLAYER_API_CACHE_MAX_ENTRIES = 1000;
+
+function rememberLivePlayer(tag: string, expiresAt: number, profile: Player): void {
+  const now = Date.now();
+  for (const [cachedTag, entry] of playerApiCache) {
+    if (entry.expiresAt <= now) playerApiCache.delete(cachedTag);
+  }
+  if (!playerApiCache.has(tag) && playerApiCache.size >= PLAYER_API_CACHE_MAX_ENTRIES) {
+    const oldest = playerApiCache.keys().next();
+    if (oldest.done !== true) playerApiCache.delete(oldest.value);
+  }
+  playerApiCache.set(tag, { expiresAt, profile });
+}
 
 /** Clear the in-process live player profile cache. Useful after credential changes. */
 export function clearPlayerApiCache(): void {
@@ -811,7 +824,7 @@ async function fetchLivePlayer(
       throw new BrawlStarsApiError('Official API returned a mismatched player tag', 0);
     }
     if (useCache) {
-      playerApiCache.set(tag, { expiresAt: now.getTime() + PLAYER_API_CACHE_MS, profile });
+      rememberLivePlayer(tag, now.getTime() + PLAYER_API_CACHE_MS, profile);
     }
     return { profile, issue: null, notFound: false };
   } catch (error) {

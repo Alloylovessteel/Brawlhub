@@ -59,6 +59,7 @@ export interface BrawlStarsClient {
 
 const MAX_ATTEMPTS = 3;
 const BASE_RETRY_DELAY_MS = 200;
+const MAX_RETRY_AFTER_MS = 30_000;
 const DEFAULT_MIN_INTERVAL_MS = 150;
 const MAX_MIN_INTERVAL_MS = 60_000;
 export const DEFAULT_BRAWL_STARS_TIMEOUT_MS = 30_000;
@@ -228,7 +229,11 @@ export function createBrawlStarsClient(options?: BrawlStarsClientOptions): Brawl
       }
 
       const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
-      await sleepFn(retryAfterMs ?? BASE_RETRY_DELAY_MS * (2 ** attempt));
+      const delayMs = Math.min(
+        retryAfterMs ?? BASE_RETRY_DELAY_MS * (2 ** attempt),
+        MAX_RETRY_AFTER_MS,
+      );
+      await sleepFn(delayMs);
     }
 
     // Unreachable, but required so the function has an explicit terminal path.

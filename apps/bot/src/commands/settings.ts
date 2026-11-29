@@ -80,6 +80,13 @@ interface SetupSession {
 }
 
 const setupSessions = new Map<string, SetupSession>();
+const MAX_SETUP_SESSIONS = 200;
+
+function sweepSetupSessions(now: number = Date.now()): void {
+  for (const [nonce, session] of setupSessions) {
+    if (session.expiresAt <= now) setupSessions.delete(nonce);
+  }
+}
 
 /** Reset ephemeral stores (used by tests). */
 export function clearPendingSettingsChanges(): void {
@@ -88,17 +95,24 @@ export function clearPendingSettingsChanges(): void {
 }
 
 function createSetupSession(userId: string, guildId: string): string {
-  const nonce = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  const now = Date.now();
+  sweepSetupSessions(now);
+  const nonce = `${now.toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  if (setupSessions.size >= MAX_SETUP_SESSIONS) {
+    const oldest = setupSessions.keys().next();
+    if (oldest.done !== true) setupSessions.delete(oldest.value);
+  }
   setupSessions.set(nonce, {
     userId,
     guildId,
     step: { kind: 'root' },
-    expiresAt: Date.now() + SETUP_TTL_MS,
+    expiresAt: now + SETUP_TTL_MS,
   });
   return nonce;
 }
 
 function getSetupSession(nonce: string, userId: string): SetupSession | null {
+  sweepSetupSessions();
   const session = setupSessions.get(nonce);
   if (session === undefined) return null;
   if (session.expiresAt <= Date.now() || session.userId !== userId) {

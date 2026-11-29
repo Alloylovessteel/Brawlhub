@@ -395,9 +395,23 @@ client.on('interactionCreate', (interaction: Interaction) => {
   });
 });
 
+function logStartupError(label: string, error: unknown): void {
+  logger.error(`Startup step failed: ${label}`, { error: safeError(error, token) });
+}
+
+client.on('shardReady', () => markDiscordReady());
 client.on('shardDisconnect', () => markDiscordDisconnected());
 client.on('shardReconnecting', () => markDiscordDisconnected());
 client.on('shardResume', () => markDiscordReady());
+client.on('shardError', (error: Error, shardId: number) => {
+  logger.error('Gateway shard error', { shardId, error: safeError(error, token) });
+});
+client.on('error', (error: Error) => {
+  logger.error('Discord client error', { error: safeError(error, token) });
+});
+client.on('warn', (message: string) => {
+  logger.warn('Discord client warning', { message });
+});
 
 client.once('clientReady', async () => {
   markDiscordReady();
@@ -405,15 +419,41 @@ client.once('clientReady', async () => {
   registerCommands().catch((error: unknown) => {
     logger.error('Unexpected error while registering commands', { error: safeError(error, token) });
   });
-  await recoverSyncState();
-  startSyncSchedule();
-  stopOverviewSchedule = startClubOverviewSchedule(resolveGuildOverviewContext);
-  stopClubLogsSchedule = startClubLogsSchedule();
-  stopReportsSchedule = startReportsSchedule();
-  stopRetentionSchedule = startBattleRawRetentionSchedule();
-  startLiveBattleSchedule(client);
-  startAutoRoleSchedule();
-  stopVerificationAutoCheckSchedule = startVerificationAutoCheckSchedule(client);
+  try {
+    await recoverSyncState();
+  } catch (error) {
+    logStartupError('sync state recovery', error);
+  }
+
+  // One failing scheduler must not prevent the remaining schedulers from
+  // starting or turn into an unhandled rejection that exits the process.
+  const steps: readonly (readonly [string, () => void])[] = [
+    ['sync schedule', () => startSyncSchedule()],
+    ['club overview schedule', () => {
+      stopOverviewSchedule = startClubOverviewSchedule(resolveGuildOverviewContext);
+    }],
+    ['club log schedule', () => {
+      stopClubLogsSchedule = startClubLogsSchedule();
+    }],
+    ['reports schedule', () => {
+      stopReportsSchedule = startReportsSchedule();
+    }],
+    ['battle retention schedule', () => {
+      stopRetentionSchedule = startBattleRawRetentionSchedule();
+    }],
+    ['live battle schedule', () => startLiveBattleSchedule(client)],
+    ['auto role schedule', () => startAutoRoleSchedule()],
+    ['verification auto-check schedule', () => {
+      stopVerificationAutoCheckSchedule = startVerificationAutoCheckSchedule(client);
+    }],
+  ];
+  for (const [label, step] of steps) {
+    try {
+      step();
+    } catch (error) {
+      logStartupError(label, error);
+    }
+  }
 });
 
 let shuttingDown = false;

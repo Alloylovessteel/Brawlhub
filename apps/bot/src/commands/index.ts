@@ -1,5 +1,11 @@
+import { createHash } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createLogger } from '@brawlhub/logging';
 import {
+  MessageFlags,
   REST,
   Routes,
   SlashCommandBuilder,
@@ -97,6 +103,7 @@ import {
 } from './blacklist.js';
 
 const logger = createLogger('bot');
+const PROJECT_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 function errorMessage(error: unknown): string {
   const { token } = getBotConfig();
@@ -254,6 +261,11 @@ export interface CommandRegistrationOptions {
   readonly guildId?: string | null;
   /** Override the guild list used for instant per-guild registration in tests. */
   readonly guildIds?: readonly string[];
+  /**
+   * File used to skip unchanged global command registrations. `null` disables
+   * the cache, primarily for tests that need to exercise every registration.
+   */
+  readonly registrationStatePath?: string | null;
 }
 
 async function listBotGuildIds(rest: CommandRegistrationRest): Promise<readonly string[]> {
@@ -264,6 +276,52 @@ async function listBotGuildIds(rest: CommandRegistrationRest): Promise<readonly 
       guild !== null && typeof guild === 'object' && 'id' in guild ? guild.id : null,
     )
     .filter((id): id is string => typeof id === 'string' && /^\d{17,20}$/.test(id));
+}
+
+interface CommandRegistrationStateFile {
+  readonly clientId: string;
+  readonly hash: string;
+}
+
+function hashCommandBody(body: readonly unknown[]): string {
+  return createHash('sha256').update(JSON.stringify(body)).digest('hex');
+}
+
+function defaultCommandRegistrationStatePath(clientId: string): string {
+  const key = createHash('sha256')
+    .update(`${PROJECT_ROOT}\n${clientId}`)
+    .digest('hex')
+    .slice(0, 16);
+  return resolve(tmpdir(), `brawlhub-commands-${key}.json`);
+}
+
+async function readRegisteredCommandHash(
+  statePath: string,
+  clientId: string,
+): Promise<string | null> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(statePath, 'utf8'));
+    if (typeof parsed !== 'object' || parsed === null) return null;
+    const candidate = parsed as Partial<CommandRegistrationStateFile>;
+    if (candidate.clientId !== clientId || typeof candidate.hash !== 'string') return null;
+    return candidate.hash;
+  } catch {
+    return null;
+  }
+}
+
+async function writeRegisteredCommandHash(
+  statePath: string,
+  clientId: string,
+  hash: string,
+): Promise<void> {
+  try {
+    await writeFile(statePath, JSON.stringify({ clientId, hash } satisfies CommandRegistrationStateFile), 'utf8');
+  } catch (error) {
+    logger.warn('Could not record the registered slash command hash', {
+      error: errorMessage(error),
+    });
+  }
 }
 
 /**
@@ -294,6 +352,15 @@ export async function registerCommands(options: CommandRegistrationOptions = {})
   }
 
   const body = commands.map((command) => command.data.toJSON());
+  const commandHash = hashCommandBody(body);
+  const statePath =
+    options.registrationStatePath === undefined
+      ? defaultCommandRegistrationStatePath(clientId)
+      : options.registrationStatePath;
+  if (statePath !== null && (await readRegisteredCommandHash(statePath, clientId)) === commandHash) {
+    logger.info('Slash commands are unchanged; skipping Discord registration');
+    return;
+  }
   const rest: CommandRegistrationRest = options.rest ?? new REST().setToken(token);
 
   try {
@@ -321,16 +388,22 @@ export async function registerCommands(options: CommandRegistrationOptions = {})
   const targets = new Set<string>(joinedGuildIds);
   if (guildId !== undefined) targets.add(guildId);
 
+  let allGuildClearsSucceeded = true;
   for (const targetGuildId of targets) {
     try {
       await rest.put(Routes.applicationGuildCommands(clientId, targetGuildId), { body: [] });
       logger.info(`Cleared stale guild slash command(s) for ${targetGuildId}`);
     } catch (error) {
+      allGuildClearsSucceeded = false;
       logger.error('Failed to clear stale guild slash commands', {
         guildId: targetGuildId,
         error: errorMessage(error),
       });
     }
+  }
+
+  if (statePath !== null && allGuildClearsSucceeded) {
+    await writeRegisteredCommandHash(statePath, clientId, commandHash);
   }
 }
 
@@ -367,6 +440,19 @@ export async function dispatchInteraction(
       definitions.find((candidate) => candidate.data.name === commandName) ??
       definitions.find((candidate) => candidate.data.name === resolvedName);
     if (command?.handleComponent === undefined) {
+      logger.warn('Component interaction has no matching handler', {
+        customId: interaction.customId,
+      });
+      const content = 'This menu has expired. Run the command again.';
+      try {
+        if (interaction.replied || interaction.deferred) {
+          await interaction.followUp({ content, flags: MessageFlags.Ephemeral });
+        } else {
+          await interaction.reply({ content, flags: MessageFlags.Ephemeral });
+        }
+      } catch {
+        // Discord may have already expired the interaction; nothing else to do.
+      }
       return;
     }
     try {
