@@ -60,8 +60,8 @@ Only `NEXT_PUBLIC_*` is exposed to browsers. Keep every other value server-side.
 
 BrawlHub always loads the player through the official Brawl Stars API first. For `/me image`, it then *optionally* asks BrawlTools for a matching preset image:
 
-- profile → Classic Player Image, brawler → Detailed Brawler, rank → Brawler Ranks, trophies → Brawler Trophy, highest → Highest Trophy, season → Season Progress.
-- `history` stays local because its data comes from official stored snapshots.
+- profile → Classic Player Image, brawler → Detailed Brawler, rank → Brawler Ranks, trophies → Brawler Trophy, highest → Highest Trophy, season → Season Progress, history → Last Matches.
+- Every `/me image` preset tries BrawlTools first. Club-log PNGs stay local because BrawlTools has no equivalent for the per-member roster digest.
 - A successful BrawlTools image is converted to PNG and credited with `Image by BrawlTools` in the message.
 - Any failure — missing key, rate limit, daily/monthly quota, invalid response, network error — returns the existing locally rendered image silently. BrawlTools is never a hard dependency.
 - The free tier works without a key, but a separate `BRAWLTOOLS_API_KEY` raises the limits. Keep it in its own variable and never log it.

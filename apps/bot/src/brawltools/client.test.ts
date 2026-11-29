@@ -25,14 +25,14 @@ afterEach(() => {
 });
 
 describe('brawlToolsImageOptionForMode', () => {
-  it('maps only modes with a direct BrawlTools equivalent', () => {
+  it('maps every /me image preset to a BrawlTools image option', () => {
     expect(brawlToolsImageOptionForMode('profile')).toBe(1);
     expect(brawlToolsImageOptionForMode('brawler')).toBe(3);
     expect(brawlToolsImageOptionForMode('rank')).toBe(4);
     expect(brawlToolsImageOptionForMode('trophies')).toBe(8);
     expect(brawlToolsImageOptionForMode('highest')).toBe(9);
     expect(brawlToolsImageOptionForMode('season')).toBe(10);
-    expect(brawlToolsImageOptionForMode('history')).toBeNull();
+    expect(brawlToolsImageOptionForMode('history')).toBe(15);
     expect(brawlToolsImageOptionForMode('constructor')).toBeNull();
   });
 });

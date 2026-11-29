@@ -20,7 +20,11 @@ const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const MAX_INPUT_PIXELS = 24_000_000;
 const TAG_PATTERN = /^[0289CGJLPQRUVY]{3,10}$/;
 
-/** Local `/me image` modes that have a direct BrawlTools image equivalent. */
+/**
+ * Every `/me image` preset now tries BrawlTools first. `history` has no exact
+ * BrawlTools counterpart, so it uses their Last Matches image (15) as the
+ * closest activity/history view; the local renderer remains the fallback.
+ */
 export const BRAWLTOOLS_IMAGE_OPTIONS = {
   profile: 1,
   brawler: 3,
@@ -28,6 +32,7 @@ export const BRAWLTOOLS_IMAGE_OPTIONS = {
   trophies: 8,
   highest: 9,
   season: 10,
+  history: 15,
 } as const;
 
 export type BrawlToolsImageMode = keyof typeof BRAWLTOOLS_IMAGE_OPTIONS;

@@ -24,9 +24,18 @@ const mocks = vi.hoisted(() => {
       buildPlayerCardImage: vi.fn(async (): Promise<Buffer> => Buffer.from('fake-png')),
     },
     brawltools: {
-      brawlToolsImageOptionForMode: vi.fn((mode: string): number | null =>
-        mode === 'profile' ? 1 : null,
-      ),
+      brawlToolsImageOptionForMode: vi.fn((mode: string): number | null => {
+        const options: Record<string, number> = {
+          profile: 1,
+          brawler: 3,
+          rank: 4,
+          trophies: 8,
+          highest: 9,
+          season: 10,
+          history: 15,
+        };
+        return options[mode] ?? null;
+      }),
       createBrawlToolsClient: vi.fn(() => ({ fetchPlayerImage })),
       fetchPlayerImage,
     },
@@ -121,9 +130,18 @@ beforeEach(() => {
   mocks.assets.resolvePlayerIconUrl.mockResolvedValue(null);
   mocks.assets.resolveBrawlerPortraitUrl.mockResolvedValue(null);
   mocks.card.buildPlayerCardImage.mockResolvedValue(Buffer.from('fake-png'));
-  mocks.brawltools.brawlToolsImageOptionForMode.mockImplementation((mode: string) =>
-    mode === 'profile' ? 1 : null,
-  );
+  mocks.brawltools.brawlToolsImageOptionForMode.mockImplementation((mode: string) => {
+    const options: Record<string, number> = {
+      profile: 1,
+      brawler: 3,
+      rank: 4,
+      trophies: 8,
+      highest: 9,
+      season: 10,
+      history: 15,
+    };
+    return options[mode] ?? null;
+  });
   mocks.brawltools.fetchPlayerImage.mockResolvedValue(null);
 });
 
@@ -205,13 +223,14 @@ describe('/me image', () => {
     expect(payload(interaction).files[0].name).toBe('brawlhub-2C0Y.png');
   });
 
-  it('does not call BrawlTools for local-only image modes', async () => {
+  it('tries BrawlTools for history too, then falls back locally when it fails', async () => {
+    mocks.brawltools.fetchPlayerImage.mockResolvedValueOnce(null);
     const interaction = chatInteraction({ tag: '#2c0y', mode: 'history' });
 
     await handleMeImage(interaction);
 
-    expect(mocks.brawltools.createBrawlToolsClient).not.toHaveBeenCalled();
-    expect(mocks.brawltools.fetchPlayerImage).not.toHaveBeenCalled();
+    expect(mocks.brawltools.createBrawlToolsClient).toHaveBeenCalledOnce();
+    expect(mocks.brawltools.fetchPlayerImage).toHaveBeenCalledWith('#2c0y', 15);
     expect(mocks.card.buildPlayerCardImage).toHaveBeenCalledOnce();
   });
 
