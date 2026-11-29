@@ -45,6 +45,8 @@ import {
   playerAnchorData,
 } from './anchors';
 import { tagSetCommandData, verifyAnchorData } from './verify-anchor';
+import { fnAnchorData } from './fn-anchor';
+import { settingsAnchorData } from './settings-anchor';
 import {
   COMPONENT_HANDLERS,
   LEGACY_COMPONENT_ALIASES,
@@ -58,24 +60,13 @@ import {
 const ACTIVE_COMMANDS = [
   'clubs',
   'me',
-  'brawlers',
   'player',
-  'leaderboard',
-  'events',
-  'competition',
   'members',
   'verify',
-  'tag-set',
-  'staff',
-  'sync',
-  'settings',
-  'inactivity',
-  'audit',
-  'help',
   'fn',
-  'auto',
-  'update',
-  'club-roles',
+  'settings',
+  'competition',
+  'help',
 ] as const;
 
 const EXPECTED_ALIASES: Readonly<Record<string, string>> = {
@@ -94,7 +85,18 @@ const EXPECTED_ALIASES: Readonly<Record<string, string>> = {
   'player-battles': 'player',
   'player-clubs': 'player',
   'player-compare': 'player',
-  brawler: 'brawlers',
+  brawler: 'me',
+  brawlers: 'me',
+  events: 'clubs',
+  leaderboard: 'clubs',
+  staff: 'help',
+  sync: 'settings',
+  inactivity: 'settings',
+  audit: 'settings',
+  auto: 'settings',
+  update: 'settings',
+  'club-roles': 'fn',
+  'tag-set': 'verify',
   account: 'verify',
   'unverify-one': 'verify',
   'unverify-all': 'verify',
@@ -127,13 +129,13 @@ function optionNamed(options: readonly JsonOption[], name: string): JsonOption {
 }
 
 describe('Option 3 registry contract', () => {
-  it('registers exactly the 20 approved anchors', () => {
+  it('registers exactly the 9 approved anchors', () => {
     expect(commands.map((command) => command.data.name)).toEqual([...ACTIVE_COMMANDS]);
     expect(pendingCommands.map((command) => command.data.name)).toEqual(['blacklist']);
   });
 
   it('gives every anchor that absorbs legacy components a composite handler', () => {
-    for (const name of ['clubs', 'player', 'brawlers', 'members', 'verify', 'tag-set', 'help']) {
+    for (const name of ['clubs', 'me', 'player', 'members', 'verify', 'fn', 'settings', 'help']) {
       expect(commands.find((command) => command.data.name === name)?.handleComponent).toBeTypeOf(
         'function',
       );
@@ -141,7 +143,7 @@ describe('Option 3 registry contract', () => {
   });
 
   it('gives every folded command with autocomplete a matching anchor autocomplete handler', () => {
-    for (const name of ['clubs', 'player', 'brawlers', 'members', 'verify']) {
+    for (const name of ['clubs', 'me', 'player', 'members', 'verify']) {
       expect(commands.find((command) => command.data.name === name)?.autocomplete).toBeTypeOf(
         'function',
       );
@@ -156,7 +158,12 @@ describe('Option 3 registry contract', () => {
 
     expect(names(meAnchorData)).toContain('brawlers');
     expect(names(clubsAnchorData)).toContain('events');
+    expect(names(clubsAnchorData)).toContain('rankings');
     expect(names(helpAnchorData)).toContain('staff');
+    for (const group of ['sync', 'inactivity', 'audit', 'automation', 'refresh-roles']) {
+      expect(names(settingsAnchorData)).toContain(group);
+    }
+    expect(names(fnAnchorData)).toContain('club-roles');
   });
 });
 
@@ -371,6 +378,13 @@ describe('Option 3 anchor option preservation', () => {
       autocomplete: true,
     });
     expect(optionNamed(clubsOptions, 'clublogs')).toBeDefined();
+    const rankings = optionNamed(clubsOptions, 'rankings');
+    expect(rankings.options?.map((option) => option.name)).toEqual([
+      'clubs',
+      'players',
+      'trophies',
+      'progression',
+    ]);
 
     const brawlersOptions = optionsOf(brawlersAnchorData);
     const detail = optionNamed(brawlersOptions, 'detail');

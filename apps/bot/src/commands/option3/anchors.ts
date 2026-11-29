@@ -167,6 +167,9 @@ export const clubsAnchorData = new SlashCommandBuilder()
     subcommandWithOptions(clubLeaderboardCommandData, 'leaderboard', 'Show a club leaderboard'),
   )
   .addSubcommandGroup(() =>
+    groupWithSubcommands(leaderboardCommandData, 'rankings', 'Show global BrawlHub leaderboards'),
+  )
+  .addSubcommandGroup(() =>
     groupWithSubcommands(eventsCommandData, 'events', 'Show the live official event rotation'),
   )
   .addSubcommand(() => subcommandWithOptions(clubLogCommandData, 'log', 'Show club activity logs'))
@@ -202,6 +205,10 @@ export async function handleClubsAnchor(interaction: ChatInputCommandInteraction
   }
   if (group === 'clublogs' || group === 'logs') {
     await handleClubLogs(asLegacyChatInput(interaction, { group: null, subcommand }));
+    return;
+  }
+  if (group === 'rankings' || group === 'leaderboard') {
+    await handleLeaderboard(asLegacyChatInput(interaction, { group: null, subcommand }));
     return;
   }
   if (group === 'events') {
@@ -259,6 +266,10 @@ export async function handleClubsAnchorAutocomplete(
   }
   if (group === 'clublogs' || group === 'logs') {
     await handleClubLogsAutocomplete(asLegacyAutocomplete(interaction, subcommand));
+    return;
+  }
+  if (group === 'rankings' || group === 'leaderboard') {
+    await respondToAutocomplete(interaction, []);
     return;
   }
   if (group === 'events') {

@@ -24,11 +24,8 @@ import {
   safeErrorMessage,
 } from '../discord/errors.js';
 import {
-  brawlersAnchorData,
   clubsAnchorData,
   handleAnchoredComponent,
-  handleBrawlersAnchor,
-  handleBrawlersAnchorAutocomplete,
   handleClubsAnchor,
   handleClubsAnchorAutocomplete,
   handleHelpAnchor,
@@ -44,54 +41,27 @@ import {
   playerAnchorData,
 } from './option3/anchors.js';
 import {
-  handleTagSet,
   handleVerifyAnchor,
   handleVerifyAnchorAutocomplete,
-  tagSetCommandData,
   verifyAnchorData,
 } from './option3/verify-anchor.js';
+import {
+  fnAnchorData,
+  handleFnAnchor,
+  handleFnAnchorComponent,
+} from './option3/fn-anchor.js';
+import {
+  settingsAnchorData,
+  handleSettingsAnchor,
+  handleSettingsAnchorComponent,
+} from './option3/settings-anchor.js';
 import { resolveLegacyComponentCommand } from './option3/component-router.js';
-import {
-  eventsCommandData,
-  handleEvents,
-  handleEventsComponent,
-} from './events.js';
-import {
-  leaderboardCommandData,
-  handleLeaderboard,
-  handleLeaderboardComponent,
-} from './leaderboard.js';
 import {
   handleCompetition,
   handleCompetitionAutocomplete,
   handleCompetitionComponent,
   competitionCommandData,
 } from './competition.js';
-import {
-  staffCommandData,
-  handleStaff,
-  handleStaffComponent,
-} from './staff.js';
-import { syncCommandData, handleSyncCommand } from './sync.js';
-import { settingsCommandData, handleSettings, handleSettingsComponent } from './settings.js';
-import { inactivityCommandData, handleInactivity } from './inactivity.js';
-import { auditCommandData, handleAudit, handleAuditComponent } from './audit.js';
-import {
-  fnCommandData,
-  handleFn,
-  handleFnComponent,
-} from './fn.js';
-import {
-  autoCommandData,
-  handleAuto,
-  handleAutoComponent,
-} from './auto.js';
-import {
-  updateCommandData,
-  handleUpdate,
-  handleUpdateComponent,
-} from './update.js';
-import { clubRolesCommandData, handleClubRoles } from './club-roles.js';
 import {
   blacklistCommandData,
   handleBlacklist,
@@ -133,32 +103,10 @@ export const commands: readonly CommandDefinition[] = [
     handleComponent: handleAnchoredComponent,
   },
   {
-    data: brawlersAnchorData,
-    handle: handleBrawlersAnchor,
-    autocomplete: handleBrawlersAnchorAutocomplete,
-    handleComponent: handleAnchoredComponent,
-  },
-  {
     data: playerAnchorData,
     handle: handlePlayerAnchor,
     autocomplete: handlePlayerAnchorAutocomplete,
     handleComponent: handleAnchoredComponent,
-  },
-  {
-    data: leaderboardCommandData,
-    handle: handleLeaderboard,
-    handleComponent: handleLeaderboardComponent,
-  },
-  {
-    data: eventsCommandData,
-    handle: handleEvents,
-    handleComponent: handleEventsComponent,
-  },
-  {
-    data: competitionCommandData,
-    handle: handleCompetition,
-    autocomplete: handleCompetitionAutocomplete,
-    handleComponent: handleCompetitionComponent,
   },
   {
     data: membersAnchorData,
@@ -173,56 +121,25 @@ export const commands: readonly CommandDefinition[] = [
     handleComponent: handleAnchoredComponent,
   },
   {
-    data: tagSetCommandData,
-    handle: handleTagSet,
-    handleComponent: handleAnchoredComponent,
+    data: fnAnchorData,
+    handle: handleFnAnchor,
+    handleComponent: handleFnAnchorComponent,
   },
   {
-    data: staffCommandData,
-    handle: handleStaff,
-    handleComponent: handleStaffComponent,
+    data: settingsAnchorData,
+    handle: handleSettingsAnchor,
+    handleComponent: handleSettingsAnchorComponent,
   },
   {
-    data: syncCommandData,
-    handle: handleSyncCommand,
-  },
-  {
-    data: settingsCommandData,
-    handle: handleSettings,
-    handleComponent: handleSettingsComponent,
-  },
-  {
-    data: inactivityCommandData,
-    handle: handleInactivity,
-  },
-  {
-    data: auditCommandData,
-    handle: handleAudit,
-    handleComponent: handleAuditComponent,
+    data: competitionCommandData,
+    handle: handleCompetition,
+    autocomplete: handleCompetitionAutocomplete,
+    handleComponent: handleCompetitionComponent,
   },
   {
     data: helpAnchorData,
     handle: handleHelpAnchor,
     handleComponent: handleAnchoredComponent,
-  },
-  {
-    data: fnCommandData,
-    handle: handleFn,
-    handleComponent: handleFnComponent,
-  },
-  {
-    data: autoCommandData,
-    handle: handleAuto,
-    handleComponent: handleAutoComponent,
-  },
-  {
-    data: updateCommandData,
-    handle: handleUpdate,
-    handleComponent: handleUpdateComponent,
-  },
-  {
-    data: clubRolesCommandData,
-    handle: handleClubRoles,
   },
 ];
 

@@ -111,7 +111,7 @@ beforeEach(() => {
 describe('command registration', () => {
   it('registers the consolidated Option 3 anchors', () => {
     const names = commands.map((command) => command.data.name);
-    for (const anchor of ['clubs', 'me', 'brawlers', 'player', 'members', 'verify', 'tag-set', 'help']) {
+    for (const anchor of ['clubs', 'me', 'player', 'members', 'verify', 'fn', 'settings', 'competition', 'help']) {
       expect(names).toContain(anchor);
     }
     for (const retired of [
@@ -136,8 +136,19 @@ describe('command registration', () => {
       'player-clubs',
       'player-compare',
       'brawler',
+      'brawlers',
       'member-history',
       'member-search',
+      'leaderboard',
+      'events',
+      'tag-set',
+      'staff',
+      'sync',
+      'inactivity',
+      'audit',
+      'auto',
+      'update',
+      'club-roles',
     ]) {
       expect(names).not.toContain(retired);
     }
@@ -172,11 +183,11 @@ describe('/help', () => {
     expect(HELP_CATEGORIES.map((category) => category.name)).toEqual([
       'Club',
       'Player',
-      'Leaderboard',
-      'Game data',
+      'Player insights',
       'Competition',
       'Membership',
-      'Staff and moderation',
+      'Verification',
+      'Roles and automation',
       'Administration',
       'Information',
     ]);

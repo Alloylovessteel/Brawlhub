@@ -132,6 +132,23 @@ export function appendSubcommands(
   }
 }
 
+/** Copies whole subcommand groups from raw command JSON into a builder. */
+export function appendSubcommandGroups(
+  builder: AnyBuilder,
+  options: readonly RawOption[],
+): void {
+  for (const option of options) {
+    if (option.type !== ApplicationCommandOptionType.SubcommandGroup) {
+      continue;
+    }
+    builder.addSubcommandGroup((target: AnyBuilder) => {
+      target.setName(option.name).setDescription(option.description);
+      appendSubcommands(target, option.options ?? []);
+      return target;
+    });
+  }
+}
+
 /** Copies the subcommands of an existing subcommand group into a builder. */
 export function appendGroupSubcommands(
   builder: AnyBuilder,

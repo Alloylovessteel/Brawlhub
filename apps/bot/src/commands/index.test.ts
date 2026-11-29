@@ -84,28 +84,17 @@ function chatInteraction(commandName: string): Interaction {
 }
 
 describe('command registry', () => {
-  it('registers the 20 Option 3 anchors in order', () => {
+  it('registers the 9 Option 3 anchors in order', () => {
     expect(commands.map((command) => command.data.name)).toEqual([
       'clubs',
       'me',
-      'brawlers',
       'player',
-      'leaderboard',
-      'events',
-      'competition',
       'members',
       'verify',
-      'tag-set',
-      'staff',
-      'sync',
-      'settings',
-      'inactivity',
-      'audit',
-      'help',
       'fn',
-      'auto',
-      'update',
-      'club-roles',
+      'settings',
+      'competition',
+      'help',
     ]);
   });
 
@@ -129,29 +118,24 @@ describe('command registry', () => {
   });
 
   it('uses composite handlers for the folded anchors', () => {
-    for (const name of ['clubs', 'player', 'brawlers', 'members', 'verify', 'tag-set', 'help']) {
+    for (const name of ['clubs', 'me', 'player', 'members', 'verify', 'fn', 'settings', 'help']) {
       expect(commands.find((command) => command.data.name === name)?.handleComponent).toBeTypeOf(
         'function',
       );
     }
-    for (const name of ['clubs', 'player', 'brawlers', 'members', 'verify']) {
+    for (const name of ['clubs', 'me', 'player', 'members', 'verify']) {
       expect(commands.find((command) => command.data.name === name)?.autocomplete).toBeTypeOf(
         'function',
       );
     }
   });
 
-  it('keeps handlers for the standalone commands', () => {
+  it('keeps handlers for the standalone command and every registered anchor', () => {
     expect(commands.find((command) => command.data.name === 'competition')?.autocomplete).toBeTypeOf(
       'function',
     );
-    expect(commands.find((command) => command.data.name === 'competition')?.handleComponent).toBeTypeOf(
-      'function',
-    );
-    for (const name of ['me', 'events', 'leaderboard', 'staff', 'settings', 'audit', 'fn', 'auto', 'update']) {
-      expect(commands.find((command) => command.data.name === name)?.handleComponent).toBeTypeOf(
-        'function',
-      );
+    for (const command of commands) {
+      expect(command.handleComponent, command.data.name).toBeTypeOf('function');
     }
   });
 });
