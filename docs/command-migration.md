@@ -16,9 +16,9 @@ BrawlHub now registers **20 top-level slash commands** instead of **42**. The ch
 | Current command | Retired top-level command(s) now found here |
 | --- | --- |
 | `/clubs` | `/club`, `/clubs`, `/club-members`, `/club-leaderboard`, `/club-log`, `/club-history`, `/club-compare`, `/view`, `/club-overview`, `/clublogs`, `/register-club`, `/remove-club` |
-| `/me` | `/me` → `/me profile`; `/me image` posts a public player image with a BrawlTools-style `mode` dropdown |
+| `/me` | `/me` → `/me profile`; `/me image` posts a public player image with `mode`, and `/me chart` posts stored/BrawlTools charts |
 | `/brawlers` | `/brawlers`, `/brawler` |
-| `/player` | `/player-history`, `/player-battles`, `/player-clubs`, `/player-compare` |
+| `/player` | `/player-history`, `/player-battles`, `/player-clubs`, `/player-compare`, plus ranked/trophy/push/best-performance views |
 | `/leaderboard` | `/leaderboard` (unchanged) |
 | `/events` | `/events` (unchanged) |
 | `/competition` | `/competition` (unchanged) |
@@ -48,7 +48,7 @@ BrawlHub now registers **20 top-level slash commands** instead of **42**. The ch
 | `/club-leaderboard …` | `/clubs leaderboard …` |
 | `/club-log tag:… period:…` | `/clubs log tag:… period:…` |
 | `/club-history tag:…` | `/clubs history tag:…` |
-| `/club-compare first:… second:…` | `/clubs compare first:… second:…` |
+| `/club-compare first:… second:…` | `/clubs compare first:… second:… [view:summary|history|chart|image]` |
 | `/view add|remove|list` | `/clubs view add|remove|list` |
 | `/club-overview menu` | `/clubs fields` |
 | `/clublogs add|remove|list` | `/clubs clublogs add|remove|list` with optional `period:` on `add`/`remove` (new: `/clubs clublogs preview`) |
@@ -60,11 +60,12 @@ BrawlHub now registers **20 top-level slash commands** instead of **42**. The ch
 | Before | Use instead |
 | --- | --- |
 | `/me [tag:…]` | `/me profile [tag:…]` |
-| — | `/me image [tag:…] [mode:…]` posts a public player image card (profile/brawler/rank/trophies/highest/season/history) |
+| — | `/me image [tag:…] [mode:…]` posts a public player image card (profile/brawler/rank/trophies/highest/season/history/win_rate/match_card/last_matches) |
 | `/player-history tag:…` | `/player history tag:…` |
 | `/player-battles tag:…` | `/player battles tag:…` |
 | `/player-clubs tag:…` | `/player clubs tag:…` |
 | `/player-compare first:… second:…` | `/player compare first:… second:…` |
+| — | `/player ranked-history tag:…`, `/player trophy-seasons tag:…`, `/player push-stats tag:…`, `/player best-performance tag:…` |
 | `/brawlers [tag:…] [sort:…] [filter:…]` | `/brawlers list [tag:…] [sort:…] [filter:…]` |
 | `/brawler name:… [tag:…]` | `/brawlers detail name:… [tag:…]` |
 

@@ -136,6 +136,6 @@ describe('loadEventView', () => {
 
     expect(view.slots).toHaveLength(1);
     expect(view.slots[0]?.mapName).toBe('Pinhole Punt');
-    expect(view.slots[0]?.mapImageUrl).toBeNull();
+    expect(view.slots[0]?.mapImageUrl).toBe('https://cdn.brawltools.net/maps/15000026.png');
   });
 });

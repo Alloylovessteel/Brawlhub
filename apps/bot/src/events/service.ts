@@ -4,7 +4,11 @@ import {
   type EventRotationSlot,
 } from '@brawlhub/brawl-stars';
 import type { BrawlApiClient } from '@brawlhub/brawlapi';
-import { getGameAssetsClient } from '../metadata/assets.js';
+import {
+  getGameAssetsClient,
+  resolveGameModeImageUrl,
+  resolveMapImageUrl,
+} from '../metadata/assets.js';
 import type { EventKind, EventSlotView, EventView } from './types';
 
 const ROTATION_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -112,8 +116,8 @@ export async function loadEventView(
       eventId: entry.slot.event?.id ?? null,
       startAt: entry.startAt as string,
       endAt: entry.endAt as string,
-      mapImageUrl: assets?.mapImageUrl ?? null,
-      modeImageUrl: assets?.gameModeImageUrl ?? null,
+      mapImageUrl: resolveMapImageUrl(assets?.mapImageUrl ?? null, entry.slot.event?.id ?? null),
+      modeImageUrl: resolveGameModeImageUrl(assets?.gameModeImageUrl ?? null, mode),
       modeColor: assets?.gameModeColor ?? null,
     });
   }

@@ -28,6 +28,9 @@ export const PLAYER_CARD_MODES = [
   'highest',
   'season',
   'history',
+  'win_rate',
+  'match_card',
+  'last_matches',
 ] as const;
 
 export type PlayerCardMode = (typeof PLAYER_CARD_MODES)[number];

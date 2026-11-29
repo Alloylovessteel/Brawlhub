@@ -101,6 +101,13 @@ const PLAYER_BATTLES = {
   },
 };
 
+const NO_TOOLS = {
+  fetchPlayerChart: vi.fn(async () => null),
+  fetchPlayerImage: vi.fn(async () => null),
+  fetchClubChart: vi.fn(async () => null),
+  fetchClubImage: vi.fn(async () => null),
+};
+
 describe('loadOrRenderChart', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -113,6 +120,7 @@ describe('loadOrRenderChart', () => {
     const { db, insert } = makeDb();
     const result = await loadOrRenderChart({
       db,
+      brawlTools: NO_TOOLS,
       guildId: 'guild-1',
       kind: 'player',
       tag: 'PLAYER1',
@@ -137,6 +145,7 @@ describe('loadOrRenderChart', () => {
     const first = makeDb();
     const firstResult = await loadOrRenderChart({
       db: first.db,
+      brawlTools: NO_TOOLS,
       guildId: 'guild-1',
       kind: 'player',
       tag: 'PLAYER1',
@@ -158,6 +167,7 @@ describe('loadOrRenderChart', () => {
     ]);
     const secondResult = await loadOrRenderChart({
       db: second.db,
+      brawlTools: NO_TOOLS,
       guildId: 'guild-1',
       kind: 'player',
       tag: 'PLAYER1',
@@ -184,6 +194,7 @@ describe('loadOrRenderChart', () => {
 
     const result = await loadOrRenderChart({
       db,
+      brawlTools: NO_TOOLS,
       guildId: 'guild-1',
       kind: 'player',
       tag: 'PLAYER1',
@@ -205,6 +216,7 @@ describe('loadOrRenderChart', () => {
 
     const result = await loadOrRenderChart({
       db,
+      brawlTools: NO_TOOLS,
       guildId: 'guild-1',
       kind: 'club',
       tag: 'CLUB1',
@@ -224,6 +236,7 @@ describe('loadOrRenderChart', () => {
     const { db } = makeDb();
     const result = await loadOrRenderChart({
       db,
+      brawlTools: NO_TOOLS,
       guildId: 'guild-1',
       kind: 'player',
       tag: 'MISSING',
@@ -232,5 +245,51 @@ describe('loadOrRenderChart', () => {
 
     expect(result).toEqual({ kind: 'failure', failure: { kind: 'not-found', tag: 'MISSING' } });
     expect(renderChart).not.toHaveBeenCalled();
+  });
+
+  it('uses a BrawlTools chart first and skips stored loaders on success', async () => {
+    const { db, insert } = makeDb();
+    const tools = {
+      ...NO_TOOLS,
+      fetchPlayerChart: vi.fn(async () => Buffer.from('bt-chart-png')),
+    };
+    const result = await loadOrRenderChart({
+      db,
+      brawlTools: tools,
+      guildId: 'guild-1',
+      kind: 'player',
+      tag: 'PLAYER1',
+      option: 'activity',
+      period: '30d',
+    });
+
+    expect(result.kind).toBe('ok');
+    if (result.kind !== 'ok') return;
+    expect(result.image.png.toString()).toBe('bt-chart-png');
+    expect(result.image.source).toBe('brawltools');
+    expect(loadPlayerHistory).not.toHaveBeenCalled();
+    expect(renderChart).not.toHaveBeenCalled();
+    expect(insert).not.toHaveBeenCalled();
+  });
+
+  it('falls back to a stored win-rate-by-mode chart when BrawlTools has no image', async () => {
+    const { db } = makeDb();
+    const result = await loadOrRenderChart({
+      db,
+      brawlTools: NO_TOOLS,
+      guildId: 'guild-1',
+      kind: 'player',
+      tag: 'PLAYER1',
+      option: 'win_rate',
+      period: '30d',
+    });
+
+    expect(result.kind).toBe('ok');
+    if (result.kind !== 'ok') return;
+    expect(result.image.source).toBe('stored');
+    const model = vi.mocked(renderChart).mock.calls[0]?.[0] as unknown as {
+      readonly series: readonly { readonly label: string; readonly value: number }[];
+    };
+    expect(model.series).toContainEqual({ label: 'showdown', value: 100 });
   });
 });

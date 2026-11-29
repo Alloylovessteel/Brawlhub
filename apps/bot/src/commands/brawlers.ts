@@ -307,7 +307,9 @@ async function buildRosterPayload(
   if (result.kind !== 'ok') return { kind: 'lookup-failure', failure: result };
 
   const page = paginate(visibleBrawlers(result.value, session.sort, session.filter), pageNumber, PAGE_SIZE);
-  const portraitUrl = await resolveBrawlerPortraitUrl(page.items[0]?.name ?? null);
+  const portraitUrl = await resolveBrawlerPortraitUrl(page.items[0]?.name ?? null, {
+    brawlerId: page.items[0]?.id ?? null,
+  });
   const updated = refreshSession(nonce, { ...session, page: page.page });
   const pagination = buildPaginationRowWithState(
     COMMAND_NAME,
@@ -350,7 +352,7 @@ async function buildDetailPayload(
   const page = paginate(visibleBrawlers(result.value, session.sort, session.filter), session.page, PAGE_SIZE);
   const brawler = page.items[index];
   if (brawler === undefined) return null;
-  const portraitUrl = await resolveBrawlerPortraitUrl(brawler.name);
+  const portraitUrl = await resolveBrawlerPortraitUrl(brawler.name, { brawlerId: brawler.id });
   return {
     embeds: [buildBrawlerDetailEmbed(result.value, brawler, getBotConfig(), portraitUrl)],
     components: [backRow(nonce)],
@@ -439,7 +441,7 @@ export async function handleBrawler(interaction: ChatInputCommandInteraction): P
     return;
   }
 
-  const portraitUrl = await resolveBrawlerPortraitUrl(brawler.name);
+  const portraitUrl = await resolveBrawlerPortraitUrl(brawler.name, { brawlerId: brawler.id });
   const nonce = createSession({
     guildId: interaction.guildId,
     userId: interaction.user.id,

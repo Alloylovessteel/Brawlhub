@@ -33,6 +33,9 @@ const mocks = vi.hoisted(() => {
           highest: 9,
           season: 10,
           history: 15,
+          win_rate: 14,
+          match_card: 16,
+          last_matches: 15,
         };
         return options[mode] ?? null;
       }),
@@ -139,6 +142,9 @@ beforeEach(() => {
       highest: 9,
       season: 10,
       history: 15,
+      win_rate: 14,
+      match_card: 16,
+      last_matches: 15,
     };
     return options[mode] ?? null;
   });
@@ -232,6 +238,25 @@ describe('/me image', () => {
     expect(mocks.brawltools.createBrawlToolsClient).toHaveBeenCalledOnce();
     expect(mocks.brawltools.fetchPlayerImage).toHaveBeenCalledWith('#2c0y', 15);
     expect(mocks.card.buildPlayerCardImage).toHaveBeenCalledOnce();
+  });
+
+  it('tries BrawlTools for the new presets before falling back locally', async () => {
+    const expected: ReadonlyArray<readonly [string, number]> = [
+      ['win_rate', 14],
+      ['match_card', 16],
+      ['last_matches', 15],
+    ];
+    for (const [mode, option] of expected) {
+      mocks.brawltools.fetchPlayerImage.mockClear();
+      mocks.card.buildPlayerCardImage.mockClear();
+      mocks.brawltools.fetchPlayerImage.mockResolvedValueOnce(null);
+      const interaction = chatInteraction({ tag: '#2c0y', mode });
+
+      await handleMeImage(interaction);
+
+      expect(mocks.brawltools.fetchPlayerImage, mode).toHaveBeenCalledWith('#2c0y', option);
+      expect(mocks.card.buildPlayerCardImage, mode).toHaveBeenCalledOnce();
+    }
   });
 
   it('refuses an explicit tag when the caller is not verified', async () => {

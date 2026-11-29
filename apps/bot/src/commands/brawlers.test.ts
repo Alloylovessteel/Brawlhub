@@ -172,7 +172,7 @@ describe('/brawlers handler', () => {
       guildId: GUILD_ID,
     });
     expect(editPayload(interaction).embeds).toHaveLength(1);
-    expect(mocks.resolveBrawlerPortraitUrl).toHaveBeenCalledWith('Shelly');
+    expect(mocks.resolveBrawlerPortraitUrl).toHaveBeenCalledWith('Shelly', { brawlerId: 1 });
     expect(firstCustomId(editPayload(interaction))).toMatch(/^brawlers:sort:/);
   });
 
@@ -218,7 +218,7 @@ describe('/brawlers detail handler', () => {
 
     await handleBrawler(interaction);
 
-    expect(mocks.resolveBrawlerPortraitUrl).toHaveBeenCalledWith('Nita');
+    expect(mocks.resolveBrawlerPortraitUrl).toHaveBeenCalledWith('Nita', { brawlerId: 3 });
     expect(editPayload(interaction).embeds).toHaveLength(1);
     expect(firstCustomId(editPayload(interaction))).toMatch(/^brawlers:back:/);
   });

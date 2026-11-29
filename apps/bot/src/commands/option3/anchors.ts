@@ -11,6 +11,7 @@ import {
   handleClubAutocomplete,
 } from '../club.js';
 import { handleClubs } from '../clubs.js';
+import { respondWithClubChoices } from '../club-utils.js';
 import {
   clubMembersCommandData,
   handleClubMembers,
@@ -83,6 +84,20 @@ import {
   handlePlayerCompare,
   handlePlayerCompareAutocomplete,
 } from '../player-compare.js';
+import {
+  playerRankedHistoryCommandData,
+  playerTrophySeasonsCommandData,
+  playerPushStatsCommandData,
+  playerBestPerformanceCommandData,
+  handlePlayerRankedHistory,
+  handlePlayerTrophySeasons,
+  handlePlayerPushStats,
+  handlePlayerBestPerformance,
+  handlePlayerRankedHistoryAutocomplete,
+  handlePlayerTrophySeasonsAutocomplete,
+  handlePlayerPushStatsAutocomplete,
+  handlePlayerBestPerformanceAutocomplete,
+} from '../player-insights.js';
 import {
   membersCommandData,
   handleMembers,
@@ -233,6 +248,9 @@ export async function handleClubsAnchorAutocomplete(
   }
 
   switch (subcommand) {
+    case 'overview':
+      await respondWithClubChoices(asLegacyAutocomplete(interaction, 'overview'), 'tag');
+      return;
     case 'details':
       await handleClubAutocomplete(asLegacyAutocomplete(interaction, 'details'));
       return;
@@ -281,6 +299,30 @@ export const playerAnchorData = new SlashCommandBuilder()
   )
   .addSubcommand(() =>
     subcommandWithOptions(playerCompareCommandData, 'compare', 'Compare two players'),
+  )
+  .addSubcommand(() =>
+    subcommandWithOptions(
+      playerRankedHistoryCommandData,
+      'ranked-history',
+      'Show ranked season history',
+    ),
+  )
+  .addSubcommand(() =>
+    subcommandWithOptions(
+      playerTrophySeasonsCommandData,
+      'trophy-seasons',
+      'Show trophy-season push history',
+    ),
+  )
+  .addSubcommand(() =>
+    subcommandWithOptions(playerPushStatsCommandData, 'push-stats', 'Show brawler push statistics'),
+  )
+  .addSubcommand(() =>
+    subcommandWithOptions(
+      playerBestPerformanceCommandData,
+      'best-performance',
+      'Summarise your best recorded performances',
+    ),
   );
 
 export async function handlePlayerAnchor(interaction: ChatInputCommandInteraction): Promise<void> {
@@ -297,6 +339,24 @@ export async function handlePlayerAnchor(interaction: ChatInputCommandInteractio
       return;
     case 'compare':
       await handlePlayerCompare(asLegacyChatInput(interaction, { subcommand: 'compare' }));
+      return;
+    case 'ranked-history':
+      await handlePlayerRankedHistory(
+        asLegacyChatInput(interaction, { subcommand: 'ranked-history' }),
+      );
+      return;
+    case 'trophy-seasons':
+      await handlePlayerTrophySeasons(
+        asLegacyChatInput(interaction, { subcommand: 'trophy-seasons' }),
+      );
+      return;
+    case 'push-stats':
+      await handlePlayerPushStats(asLegacyChatInput(interaction, { subcommand: 'push-stats' }));
+      return;
+    case 'best-performance':
+      await handlePlayerBestPerformance(
+        asLegacyChatInput(interaction, { subcommand: 'best-performance' }),
+      );
       return;
     default:
       await replyUnknown(interaction, '/player');
@@ -319,6 +379,24 @@ export async function handlePlayerAnchorAutocomplete(
       return;
     case 'compare':
       await handlePlayerCompareAutocomplete(interaction);
+      return;
+    case 'ranked-history':
+      await handlePlayerRankedHistoryAutocomplete(
+        asLegacyAutocomplete(interaction, 'ranked-history'),
+      );
+      return;
+    case 'trophy-seasons':
+      await handlePlayerTrophySeasonsAutocomplete(
+        asLegacyAutocomplete(interaction, 'trophy-seasons'),
+      );
+      return;
+    case 'push-stats':
+      await handlePlayerPushStatsAutocomplete(asLegacyAutocomplete(interaction, 'push-stats'));
+      return;
+    case 'best-performance':
+      await handlePlayerBestPerformanceAutocomplete(
+        asLegacyAutocomplete(interaction, 'best-performance'),
+      );
       return;
     default:
       await respondToAutocomplete(interaction, []);

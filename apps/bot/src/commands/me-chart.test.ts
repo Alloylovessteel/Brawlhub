@@ -84,4 +84,25 @@ describe('handleMeChart', () => {
     expect(payload.content).toBe('chart unavailable');
     expect(payload.files).toBeUndefined();
   });
+
+  it('credits BrawlTools only when its chart was used', async () => {
+    vi.mocked(loadOrRenderChart).mockResolvedValue({
+      kind: 'ok',
+      image: {
+        png: Buffer.from('png'),
+        fileName: 'chart.png',
+        width: 1200,
+        height: 700,
+        source: 'brawltools',
+      },
+    } as never);
+    const mock = interaction();
+    await handleMeChart(mock as never, 'activity');
+
+    const payload = (mock.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as Record<
+      string,
+      unknown
+    >;
+    expect(payload.content).toContain('Image by BrawlTools');
+  });
 });

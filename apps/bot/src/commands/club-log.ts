@@ -10,6 +10,7 @@ import {
 } from 'discord.js';
 import type { CommandComponentInteraction } from '../discord/interactions.js';
 import { getBotConfig } from '../config';
+import { loadClubLogContext } from '../clubs/brawltools-enrichment.js';
 import { buildClubLogPageEmbed } from '../clubs/embed';
 import { isClubLogPeriod, loadClubLogView } from '../clubs/logs/page-view';
 import type { ClubLogPeriod } from '../clubs/types';
@@ -44,6 +45,7 @@ const PERIOD_CHOICES: ReadonlyArray<{ readonly name: string; readonly value: Clu
 interface PagePayload {
   readonly embeds: EmbedBuilder[];
   readonly components: ActionRowBuilder<ButtonBuilder>[];
+  readonly content: string | null;
 }
 
 interface ClubLogState {
@@ -108,11 +110,19 @@ async function loadPage(
     encodeState(period, tag),
   );
 
+  const context =
+    pageNumber === 1
+      ? await loadClubLogContext(view.club.tag, period, {
+          seasonStartIso: config.seasonStartIso,
+        })
+      : null;
+
   return {
     kind: 'ok',
     payload: {
       embeds: [buildClubLogPageEmbed(view, page, config)],
       components: row === null ? [] : [row],
+      content: context,
     },
   };
 }
@@ -135,7 +145,10 @@ export async function handleClubLog(interaction: ChatInputCommandInteraction): P
     return;
   }
 
-  await interaction.editReply({ ...built.payload, content: null, allowedMentions: { parse: [] } });
+  await interaction.editReply({
+    ...built.payload,
+    allowedMentions: { parse: [] },
+  });
 }
 
 export async function handleClubLogComponent(interaction: CommandComponentInteraction): Promise<void> {
@@ -160,7 +173,10 @@ export async function handleClubLogComponent(interaction: CommandComponentIntera
         });
         return;
       }
-      await interaction.editReply({ ...built.payload, content: null, allowedMentions: { parse: [] } });
+      await interaction.editReply({
+    ...built.payload,
+    allowedMentions: { parse: [] },
+  });
     } catch (error) {
       logger.error('Club log chooser failed', {
         error: error instanceof Error ? error.message : 'unknown error',
@@ -187,7 +203,10 @@ export async function handleClubLogComponent(interaction: CommandComponentIntera
       });
       return;
     }
-    await interaction.editReply({ ...built.payload, content: null, allowedMentions: { parse: [] } });
+    await interaction.editReply({
+    ...built.payload,
+    allowedMentions: { parse: [] },
+  });
   } catch (error) {
     logger.error('Club log pagination failed', {
       error: error instanceof Error ? error.message : 'unknown error',

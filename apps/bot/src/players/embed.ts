@@ -422,13 +422,23 @@ function brawlerSummaryLine(brawler: PlayerBrawlerDetail): string {
   return mdList(parts) || 'No numeric stats in this player’s official profile payload.';
 }
 
-function accessoryLine(name: string, items: readonly { readonly name: string | null; readonly id: number | null }[]): string | null {
+function accessoryLine(
+  name: string,
+  items: readonly {
+    readonly name: string | null;
+    readonly id: number | null;
+    readonly imageUrl?: string | null;
+  }[],
+): string | null {
   if (items.length === 0) return null;
-  const labels = items
-    .slice(0, 8)
-    .map((item) => item.name ?? (item.id === null ? 'Unnamed' : `Unnamed (ID ${item.id})`));
+  const labels = items.slice(0, 8).map((item) => {
+    const label = item.name ?? (item.id === null ? 'Unnamed' : `Unnamed (ID ${item.id})`);
+    return item.imageUrl === null || item.imageUrl === undefined
+      ? codeLabel(label)
+      : `${codeLabel(label)} [image](${item.imageUrl})`;
+  });
   const extra = items.length > labels.length ? ` +${items.length - labels.length}` : '';
-  return `• ${mdKeyValue(name, `${labels.map(codeLabel).join(', ')}${extra}`)}`;
+  return `• ${mdKeyValue(name, `${labels.join(', ')}${extra}`)}`;
 }
 
 /** Build the paginated `/brawlers list` roster embed from full official brawler data. */

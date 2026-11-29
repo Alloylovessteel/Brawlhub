@@ -56,8 +56,10 @@ export async function handleMeChart(
       return;
     }
 
+    const brawlToolsCredit =
+      result.image.source === 'brawltools' ? '\nImage by BrawlTools' : '';
     await interaction.editReply({
-      content: `Stored chart for \`#${cleanTag(resolved.tag)}\` · ${option.replaceAll('_', ' ')}`,
+      content: `${result.image.source === 'brawltools' ? 'Chart' : 'Stored chart'} for \`#${cleanTag(resolved.tag)}\` · ${option.replaceAll('_', ' ')}${brawlToolsCredit}`,
       files: [new AttachmentBuilder(result.image.png, { name: result.image.fileName })],
       // Images are public in the channel and never carry components.
       components: [],

@@ -775,6 +775,40 @@ export async function buildBtHistoryImage(
   return sharp(Buffer.from(svg)).png().toBuffer();
 }
 
+/** Win-rate-by-mode preset built from stored official battle records. */
+export async function buildBtWinRateImage(
+  profile: PlayerProfileView,
+  assets: PlayerCardAssets,
+  options: PlayerCardOptions,
+): Promise<Buffer> {
+  const width = 1200;
+  const height = 650;
+  const playerIcon = await assetDataUrl(assets.playerIconUrl, 76);
+  const stats = [...(options.modeStats ?? [])]
+    .sort((left, right) => (right.winRate ?? 0) - (left.winRate ?? 0))
+    .slice(0, 8);
+  const rows = stats
+    .map((stat, index) => {
+      const y = 202 + index * 46;
+      const rate = stat.winRate === null ? '—' : `${Math.round(stat.winRate)}%`;
+      return `<rect x="64" y="${y}" width="1072" height="36" rx="9" fill="#f8f9fb"/>
+        <text x="82" y="${y + 24}" font-size="15" font-weight="700" fill="${COLORS.text}">${escapeXml(truncate(stat.label, 32))}</text>
+        <text x="600" y="${y + 24}" font-size="13" fill="${COLORS.muted}">${formatNumber(stat.wins)} wins / ${formatNumber(stat.matches)} matches</text>
+        <text x="1118" y="${y + 24}" text-anchor="end" font-size="16" font-weight="700" fill="${COLORS.blue}">${escapeXml(rate)}</text>`;
+    })
+    .join('');
+
+  const svg = svgDocument(width, height, `
+    ${compactHeader(profile, playerIcon, 'Win Rate by Mode', `${stats.length} modes`, 116)}
+    ${panel(40, 140, 1120, 430)}
+    ${sectionTitle(64, 184, 'Stored battle modes', 'Rates use wins and matches from this server’s stored battles.')}
+    ${rows}
+    ${stats.length === 0 ? '<text x="66" y="244" font-size="14" fill="#6b7280">No stored battle modes yet.</text>' : ''}
+    ${footer('Official Brawl Stars data • stored guild battles only', 40, 606)}
+  `);
+  return sharp(Buffer.from(svg)).png().toBuffer();
+}
+
 /** Dispatch table used by the player card builder. */
 export async function buildBrawlToolsImage(
   mode: PlayerCardMode,
@@ -792,7 +826,10 @@ export async function buildBrawlToolsImage(
     case 'season':
       return buildBtSeasonImage(profile, assets, options);
     case 'history':
+    case 'last_matches':
       return buildBtHistoryImage(profile, assets, options);
+    case 'win_rate':
+      return buildBtWinRateImage(profile, assets, options);
     default:
       return buildBtProfileImage(profile, assets, options);
   }

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import {
+  brawlToolsChartOptionForMode,
   brawlToolsImageOptionForMode,
   createBrawlToolsClient,
 } from './client.js';
@@ -21,10 +22,11 @@ function response(body: Buffer | string, status = 200, contentType = 'image/png'
 afterEach(() => {
   delete process.env.BRAWLTOOLS_API_KEY;
   delete process.env.BRAWLTOOLS_BASE_URL;
+  delete process.env.BRAWLTOOLS_CDN_BASE_URL;
   delete process.env.BRAWLTOOLS_TIMEOUT_MS;
 });
 
-describe('brawlToolsImageOptionForMode', () => {
+describe('BrawlTools option maps', () => {
   it('maps every /me image preset to a BrawlTools image option', () => {
     expect(brawlToolsImageOptionForMode('profile')).toBe(1);
     expect(brawlToolsImageOptionForMode('brawler')).toBe(3);
@@ -33,7 +35,23 @@ describe('brawlToolsImageOptionForMode', () => {
     expect(brawlToolsImageOptionForMode('highest')).toBe(9);
     expect(brawlToolsImageOptionForMode('season')).toBe(10);
     expect(brawlToolsImageOptionForMode('history')).toBe(15);
+    expect(brawlToolsImageOptionForMode('win_rate')).toBe(14);
+    expect(brawlToolsImageOptionForMode('match_card')).toBe(16);
+    expect(brawlToolsImageOptionForMode('last_matches')).toBe(15);
     expect(brawlToolsImageOptionForMode('constructor')).toBeNull();
+  });
+
+  it('maps stored chart options to BrawlTools chart options', () => {
+    expect(brawlToolsChartOptionForMode('trophies')).toBe(1);
+    expect(brawlToolsChartOptionForMode('activity')).toBe(2);
+    expect(brawlToolsChartOptionForMode('monthly_activity')).toBe(3);
+    expect(brawlToolsChartOptionForMode('vs_wins')).toBe(4);
+    expect(brawlToolsChartOptionForMode('solo_wins')).toBe(5);
+    expect(brawlToolsChartOptionForMode('duo_wins')).toBe(6);
+    expect(brawlToolsChartOptionForMode('mastery')).toBe(7);
+    expect(brawlToolsChartOptionForMode('fame')).toBe(8);
+    expect(brawlToolsChartOptionForMode('record')).toBe(9);
+    expect(brawlToolsChartOptionForMode('win_rate')).toBeNull();
   });
 });
 
@@ -113,5 +131,198 @@ describe('createBrawlToolsClient', () => {
 
     const [, init] = fetchFn.mock.calls[0] as unknown as [string, RequestInit];
     expect((init.headers as Record<string, string>)['X-API-Key']).toBe('env-key');
+  });
+});
+
+describe('BrawlTools chart and club images', () => {
+  it('uses the documented chart and club image paths without leaking the key', async () => {
+    const fetchFn = vi.fn(async () => response(await pngBytes()));
+    const client = createBrawlToolsClient({
+      apiKey: 'bt-secret',
+      baseUrl: 'https://api.example.test',
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+
+    await client.fetchPlayerChart('#2C0Y', 2);
+    await client.fetchClubImage('#2GYVR08LL', 1);
+    await client.fetchClubChart('#2GYVR08LL', 3);
+
+    const calls = fetchFn.mock.calls as unknown as readonly [string, RequestInit][];
+    expect(calls.map(([url]) => url)).toEqual([
+      'https://api.example.test/players/%232C0Y/chart?option=2',
+      'https://api.example.test/clubs/%232GYVR08LL/image?option=1',
+      'https://api.example.test/clubs/%232GYVR08LL/chart?option=3',
+    ]);
+    for (const [url, init] of calls) {
+      expect(url).not.toContain('bt-secret');
+      expect((init.headers as Record<string, string>)['X-API-Key']).toBe('bt-secret');
+    }
+  });
+});
+
+function jsonResponse(body: unknown): Response {
+  return response(JSON.stringify(body), 200, 'application/json');
+}
+
+describe('BrawlTools JSON enrichment', () => {
+  it('parses ranked history, trophy seasons and push stats strictly', async () => {
+    const ranked = vi.fn(async () =>
+      jsonResponse({
+        timestamp: 1,
+        data: {
+          season: null,
+          entries: 3,
+          seasons: [
+            {
+              season: 151,
+              entries: 22,
+              firstTimestamp: 10,
+              lastTimestamp: 20,
+              start: { rank: 14, points: 5249 },
+              end: { rank: 15, points: 5924 },
+              highest: { rank: 16, points: 6381 },
+            },
+          ],
+          items: [{ timestamp: 20, season: 151, rank: 15, points: 5924, trophies: 99174 }],
+        },
+      }),
+    );
+    const seasons = vi.fn(async () =>
+      jsonResponse({
+        timestamp: 1,
+        data: {
+          items: [
+            {
+              trophySeason: 55,
+              timestamp: 20,
+              trophyStart: 86475,
+              trophyEnd: 89158,
+              push: 2683,
+            },
+          ],
+        },
+      }),
+    );
+    const push = vi.fn(async () =>
+      jsonResponse({
+        timestamp: 1,
+        data: {
+          brawlerDaily: [{ id: 16000000, trophies: 1388, highestTrophies: 1418 }],
+        },
+      }),
+    );
+    const html = (fn: typeof ranked) =>
+      createBrawlToolsClient({ apiKey: null, fetchFn: fn as unknown as typeof fetch });
+
+    const rankedResult = await html(ranked).fetchRankedHistory('#2C0Y', { limit: 3 });
+    expect(rankedResult?.seasons[0]?.highest.points).toBe(6381);
+    expect(rankedResult?.items[0]?.trophies).toBe(99174);
+
+    const seasonResult = await html(seasons).fetchTrophySeasonHistory('2C0Y');
+    expect(seasonResult?.[0]?.push).toBe(2683);
+
+    const pushResult = await html(push).fetchPushStats('2C0Y');
+    expect(pushResult?.[0]?.id).toBe(16000000);
+  });
+
+  it('parses club history and member log entries strictly', async () => {
+    const history = vi.fn(async () =>
+      jsonResponse({
+        timestamp: 1,
+        data: {
+          items: [
+            {
+              timestamp: 20,
+              trophies: 415689,
+              '3vs3Wins': 83607,
+              duoWins: 6104,
+              soloWins: 6742,
+              members: 6,
+              vices: 3,
+              elders: 1,
+            },
+          ],
+        },
+      }),
+    );
+    const log = vi.fn(async () =>
+      jsonResponse({
+        timestamp: 1,
+        data: {
+          items: [
+            {
+              type: 'members',
+              timestamp: 20,
+              data: {
+                player: { tag: '#LC890GCPG', name: 'Zyraxx', role: 'member' },
+                joined: true,
+              },
+            },
+          ],
+        },
+      }),
+    );
+    const html = (fn: typeof history) =>
+      createBrawlToolsClient({ apiKey: null, fetchFn: fn as unknown as typeof fetch });
+
+    const historyResult = await html(history).fetchClubHistory('#2GYVR08LL', 3);
+    expect(historyResult?.[0]?.threeVsThreeWins).toBe(83607);
+
+    const logResult = await html(log).fetchClubLog('#2GYVR08LL', 3);
+    expect(logResult?.[0]?.playerTag).toBe('#LC890GCPG');
+    expect(logResult?.[0]?.joined).toBe(true);
+  });
+
+  it('returns null for malformed JSON and quota failures', async () => {
+    const malformed = createBrawlToolsClient({
+      apiKey: null,
+      fetchFn: (async () => response('{bad', 200, 'application/json')) as unknown as typeof fetch,
+    });
+    const limited = createBrawlToolsClient({
+      apiKey: null,
+      fetchFn: (async () => response('limit', 429, 'application/json')) as unknown as typeof fetch,
+    });
+
+    await expect(malformed.fetchRankedHistory('#2C0Y')).resolves.toBeNull();
+    await expect(limited.fetchPushStats('#2C0Y')).resolves.toBeNull();
+  });
+});
+
+describe('BrawlTools CDN URLs', () => {
+  it('builds documented PNG URLs only from numeric ids or safe mode hashes', () => {
+    const client = createBrawlToolsClient({ cdnBaseUrl: 'https://cdn.example.test/' });
+
+    expect(client.cdnBrawlerPortraitUrl(16000000)).toBe(
+      'https://cdn.example.test/brawlers/borders/16000000.png',
+    );
+    expect(client.cdnBrawlerPortraitUrl(16000001, 'borderless')).toBe(
+      'https://cdn.example.test/brawlers/borderless/16000001.png',
+    );
+    expect(client.cdnPlayerIconUrl(28000000)).toBe(
+      'https://cdn.example.test/player-icons/28000000.png',
+    );
+    expect(client.cdnClubBadgeUrl(8000046)).toBe(
+      'https://cdn.example.test/club-badges/8000046.png',
+    );
+    expect(client.cdnStarPowerUrl(23000001)).toBe(
+      'https://cdn.example.test/star-powers/regular/23000001.png',
+    );
+    expect(client.cdnGadgetUrl(23000002)).toBe(
+      'https://cdn.example.test/gadgets/regular/23000002.png',
+    );
+    expect(client.cdnHyperChargeUrl(16000002)).toBe(
+      'https://cdn.example.test/hypercharges/16000002.png',
+    );
+    expect(client.cdnGearUrl(62000001)).toBe(
+      'https://cdn.example.test/gears/regular/62000001.png',
+    );
+    expect(client.cdnMapUrl(15000026)).toBe('https://cdn.example.test/maps/15000026.png');
+    expect(client.cdnGameModeUrl(48000005)).toBe(
+      'https://cdn.example.test/game-modes/regular/48000005.png',
+    );
+    expect(client.cdnGameModeUrl('gemgrab')).toBe(
+      'https://cdn.example.test/game-modes/gemgrab.png',
+    );
+    expect(client.cdnMapUrl('bad id')).toBeNull();
   });
 });

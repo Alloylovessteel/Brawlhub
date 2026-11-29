@@ -40,12 +40,16 @@ const mocks = vi.hoisted(() => ({
     loadOrRenderChart: vi.fn(),
     chartFailureMessage: vi.fn(() => 'chart unavailable'),
   },
+  brawltools: {
+    createBrawlToolsClient: vi.fn((): unknown => ({ fetchClubImage: vi.fn(async () => null) })),
+  },
 }));
 
 vi.mock('../config', () => ({ getBotConfig: () => mocks.config }));
 vi.mock('../clubs/service', () => mocks.service);
 vi.mock('../metadata/assets', () => ({ resolveClubBadgeUrl: mocks.resolveClubBadgeUrl }));
 vi.mock('../images/chart-service.js', () => mocks.chartService);
+vi.mock('../brawltools/client.js', () => mocks.brawltools);
 
 import {
   buildClubSectionCustomId,
@@ -196,6 +200,10 @@ beforeEach(() => {
   mocks.resolveClubBadgeUrl.mockReset().mockResolvedValue(null);
   mocks.chartService.loadOrRenderChart.mockReset();
   mocks.chartService.chartFailureMessage.mockReset().mockReturnValue('chart unavailable');
+  mocks.brawltools.createBrawlToolsClient.mockReset();
+  mocks.brawltools.createBrawlToolsClient.mockReturnValue({
+    fetchClubImage: vi.fn(async () => null),
+  });
 });
 
 describe('/clubs details command', () => {
@@ -477,6 +485,43 @@ describe('/clubs command', () => {
     const payload = (interaction.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
     expect(payload.embeds[0].toJSON().footer.text).toContain('Page 1 / 2');
     expect(payload.components[0].toJSON().components[0].custom_id).toBe('clubs:page:2');
+  });
+
+  it('posts a BrawlTools club image when style:image is requested', async () => {
+    const fetchClubImage = vi.fn(async () => Buffer.from('club-image'));
+    mocks.brawltools.createBrawlToolsClient.mockReturnValue({ fetchClubImage });
+    mocks.service.loadClubSummaries.mockResolvedValue([summary(1)]);
+    const interaction = chatInteraction('TAG1', 'guild-1', { style: 'image' });
+
+    await handleClubs(interaction);
+
+    const payload = (interaction.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
+    expect(fetchClubImage).toHaveBeenCalledWith('TAG1', 1);
+    expect(payload.content).toContain('Image by BrawlTools');
+    expect(payload.files[0].name).toBe('brawlhub-club-TAG1-image.png');
+  });
+
+  it('falls back to a stored chart when BrawlTools has no club image', async () => {
+    mocks.service.loadClubSummaries.mockResolvedValue([summary(1)]);
+    mocks.chartService.loadOrRenderChart.mockResolvedValue({
+      kind: 'ok',
+      image: {
+        png: Buffer.from('stored-chart'),
+        fileName: 'club-chart.png',
+        width: 1200,
+        height: 700,
+        source: 'stored',
+      },
+    });
+    const interaction = chatInteraction('TAG1', 'guild-1', { style: 'chart' });
+
+    await handleClubs(interaction);
+
+    expect(mocks.chartService.loadOrRenderChart).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'club', tag: 'TAG1', option: 'trophies' }),
+    );
+    const payload = (interaction.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
+    expect(payload.content).toContain('Stored trophy history');
   });
 
   it('updates the requested page from a pagination button', async () => {

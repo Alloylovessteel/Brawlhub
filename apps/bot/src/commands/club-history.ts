@@ -10,6 +10,7 @@ import {
 } from 'discord.js';
 import type { CommandComponentInteraction } from '../discord/interactions.js';
 import { getBotConfig } from '../config';
+import { loadClubHistoryContext } from '../clubs/brawltools-enrichment.js';
 import { buildHistoryPageEmbed } from '../clubs/embed';
 import { loadHistoryView } from '../clubs/service';
 import type { HistoryPeriod } from '../clubs/types';
@@ -45,6 +46,7 @@ const PERIOD_CHOICES: ReadonlyArray<{ readonly name: string; readonly value: His
 interface PagePayload {
   readonly embeds: EmbedBuilder[];
   readonly components: ActionRowBuilder<ButtonBuilder>[];
+  readonly content: string | null;
 }
 
 interface HistoryState {
@@ -100,27 +102,36 @@ async function loadPage(
   | { readonly kind: 'ok'; readonly payload: PagePayload }
   | { readonly kind: 'lookup-failure'; readonly failure: Parameters<typeof replyClubLookupFailure>[1] }
 > {
+  const config = getBotConfig();
   const result = await loadHistoryView({
     tag,
     guildId,
     period,
-    seasonStartIso: getBotConfig().seasonStartIso,
+    seasonStartIso: config.seasonStartIso,
   });
   if (result.kind !== 'ok') return { kind: 'lookup-failure', failure: result };
 
-  const page = paginate(result.value.points, pageNumber, PAGE_SIZE);
+  const view = result.value;
+  const page = paginate(view.points, pageNumber, PAGE_SIZE);
   const row = buildPaginationRowWithState(
     COMMAND_NAME,
     page.page,
     page.pageCount,
     encodeHistoryState(period, tag),
   );
+  const context =
+    pageNumber === 1
+      ? await loadClubHistoryContext(view.club.tag, period, {
+          seasonStartIso: config.seasonStartIso,
+        })
+      : null;
 
   return {
     kind: 'ok',
     payload: {
-      embeds: [buildHistoryPageEmbed(result.value, page, getBotConfig())],
+      embeds: [buildHistoryPageEmbed(view, page, config)],
       components: row === null ? [] : [row],
+      content: context,
     },
   };
 }
@@ -142,7 +153,10 @@ export async function handleClubHistory(interaction: ChatInputCommandInteraction
     return;
   }
 
-  await interaction.editReply({ ...built.payload, content: null, allowedMentions: { parse: [] } });
+  await interaction.editReply({
+    ...built.payload,
+    allowedMentions: { parse: [] },
+  });
 }
 
 export async function handleClubHistoryComponent(interaction: CommandComponentInteraction): Promise<void> {
@@ -167,7 +181,10 @@ export async function handleClubHistoryComponent(interaction: CommandComponentIn
         });
         return;
       }
-      await interaction.editReply({ ...built.payload, content: null, allowedMentions: { parse: [] } });
+      await interaction.editReply({
+    ...built.payload,
+    allowedMentions: { parse: [] },
+  });
     } catch (error) {
       logger.error('Club history chooser failed', {
         error: error instanceof Error ? error.message : 'unknown error',
@@ -194,7 +211,10 @@ export async function handleClubHistoryComponent(interaction: CommandComponentIn
       });
       return;
     }
-    await interaction.editReply({ ...built.payload, content: null, allowedMentions: { parse: [] } });
+    await interaction.editReply({
+    ...built.payload,
+    allowedMentions: { parse: [] },
+  });
   } catch (error) {
     logger.error('Club history pagination failed', {
       error: error instanceof Error ? error.message : 'unknown error',

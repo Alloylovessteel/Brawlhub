@@ -22,10 +22,11 @@ export const HELP_CATEGORIES: readonly HelpCategory[] = [
       {
         name: 'clubs',
         usage:
-          '/clubs details | /clubs overview | /clubs members | /clubs leaderboard | /clubs log | /clubs history | /clubs compare | /clubs view add|remove|list | /clubs fields | /clubs clublogs add|remove|list|preview | /clubs register | /clubs remove',
+          '/clubs details | /clubs overview [style:classic|image|chart] [tag:CLUBTAG] | /clubs members | /clubs leaderboard | /clubs log | /clubs history | /clubs compare [view:summary|history|chart|image] | /clubs view add|remove|list | /clubs fields | /clubs clublogs add|remove|list|preview | /clubs register | /clubs remove',
         description:
           'Show club details and overviews, list members, logs and history, compare clubs, and configure the server’s club overview, reports and full-page club-log PNG previews.',
-        permission: 'clubs:write for overview, view, fields, clublogs, register and remove',
+        permission:
+          'clubs:write for view, fields, clublogs, register and remove; details, overview, members, leaderboard, log, history and compare are public',
       },
     ],
   },
@@ -35,9 +36,9 @@ export const HELP_CATEGORIES: readonly HelpCategory[] = [
       {
         name: 'me',
         usage:
-          '/me profile [tag:PLAYERTAG] | /me image [tag:PLAYERTAG] [mode:profile|brawler|rank|trophies|highest|season|history]',
+          '/me profile [tag:PLAYERTAG] | /me image [tag:PLAYERTAG] [mode:profile|brawler|rank|trophies|highest|season|history|win_rate|match_card|last_matches] | /me chart option:activity [tag:PLAYERTAG] [period:30d]',
         description:
-          'Requires verification. Show an interactive player overview, or post a public BrawlTools-style player image in the channel. Leave tag blank to use your verified player; tag is only an override for verified users. Mode picks Player Profile, Brawler, Brawler Rank, Brawler Trophies, Brawler Highest Trophies, Season Progress or Player History.',
+          'Requires verification. Show an interactive player overview, post a public player image, or post a chart. Leave tag blank to use your verified player; tag is only an override for verified users. Images and charts try BrawlTools first, then fall back to stored official data.',
       },
       {
         name: 'brawlers',
@@ -49,8 +50,9 @@ export const HELP_CATEGORIES: readonly HelpCategory[] = [
       {
         name: 'player',
         usage:
-          '/player history tag:PLAYERTAG | /player battles tag:PLAYERTAG | /player clubs tag:PLAYERTAG | /player compare first:PLAYERTAG second:OTHERTAG',
-        description: 'Show stored player history, battles, clubs and head-to-head comparisons.',
+          '/player history tag:PLAYERTAG | /player battles tag:PLAYERTAG | /player clubs tag:PLAYERTAG | /player compare first:PLAYERTAG second:OTHERTAG | /player ranked-history tag:PLAYERTAG | /player trophy-seasons tag:PLAYERTAG | /player push-stats tag:PLAYERTAG | /player best-performance tag:PLAYERTAG',
+        description:
+          'Show player history, battles, clubs, comparisons, ranked seasons, trophy-season pushes, per-brawler push stats and best performances. Extra views try BrawlTools first and fall back to stored official data.',
       },
     ],
   },

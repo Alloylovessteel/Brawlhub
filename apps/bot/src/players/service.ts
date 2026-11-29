@@ -32,6 +32,7 @@ import {
   summarizePlayerBattles,
   toHistoryPoints,
 } from './calculate';
+import { resolveAccessoryImageUrl } from '../metadata/assets.js';
 import { loadBrawlerCatalog } from './catalog.js';
 import type {
   BrawlerAccessoryView,
@@ -233,24 +234,35 @@ function normalizeBrawlerName(name: string): string {
   return name.trim().toLowerCase();
 }
 
-function parseBrawlerAccessories(value: unknown): readonly BrawlerAccessoryView[] {
+type AccessoryKind = 'starPower' | 'gadget' | 'gear' | 'hyperCharge';
+
+function parseBrawlerAccessories(
+  value: unknown,
+  kind: AccessoryKind,
+  brawlerId: number | null,
+): readonly BrawlerAccessoryView[] {
   if (!Array.isArray(value)) return [];
   return value
     .map((item) => record(item))
     .filter((item): item is Record<string, unknown> => item !== null)
-    .map((item) => ({
-      id: asNumber(item['id']),
-      name: asString(item['name']),
-      level: asNumber(item['level']),
-    }));
+    .map((item) => {
+      const id = asNumber(item['id']);
+      return {
+        id,
+        name: asString(item['name']),
+        level: asNumber(item['level']),
+        imageUrl: resolveAccessoryImageUrl(kind, id, brawlerId),
+      };
+    });
 }
 
 function parseBrawlerDetail(value: unknown): PlayerBrawlerDetail | null {
   const parsed = playerBrawlerSchema.safeParse(value);
   if (!parsed.success) return null;
   const brawler = parsed.data;
+  const brawlerId = brawler.id ?? null;
   return {
-    id: brawler.id ?? null,
+    id: brawlerId,
     name: brawler.name.trim(),
     trophies: brawler.trophies,
     highestTrophies: brawler.highestTrophies ?? null,
@@ -259,10 +271,10 @@ function parseBrawlerDetail(value: unknown): PlayerBrawlerDetail | null {
     prestigeLevel: brawler.prestigeLevel ?? null,
     currentWinStreak: brawler.currentWinStreak ?? null,
     maxWinStreak: brawler.maxWinStreak ?? null,
-    gadgets: parseBrawlerAccessories(brawler.gadgets),
-    starPowers: parseBrawlerAccessories(brawler.starPowers),
-    gears: parseBrawlerAccessories(brawler.gears),
-    hyperCharges: parseBrawlerAccessories(brawler.hyperCharges),
+    gadgets: parseBrawlerAccessories(brawler.gadgets, 'gadget', brawlerId),
+    starPowers: parseBrawlerAccessories(brawler.starPowers, 'starPower', brawlerId),
+    gears: parseBrawlerAccessories(brawler.gears, 'gear', brawlerId),
+    hyperCharges: parseBrawlerAccessories(brawler.hyperCharges, 'hyperCharge', brawlerId),
   };
 }
 

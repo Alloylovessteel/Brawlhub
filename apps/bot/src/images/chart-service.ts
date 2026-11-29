@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto';
 import { createTrustedClient } from '@brawlhub/database';
 import { createLogger } from '@brawlhub/logging';
+import {
+  brawlToolsChartOptionForMode,
+  brawlToolsImageOptionForMode,
+  createBrawlToolsClient,
+  type BrawlToolsClient,
+} from '../brawltools/client.js';
 import { loadHistoryView } from '../clubs/service.js';
 import type { HistoryPeriod } from '../clubs/types.js';
 import { cleanTag } from '../discord/format.js';
@@ -25,6 +31,11 @@ const DEFAULT_PERIOD: HistoryPeriod = '30d';
 
 type Db = ReturnType<typeof createTrustedClient>;
 
+type BrawlToolsChartSource = Pick<
+  BrawlToolsClient,
+  'fetchPlayerChart' | 'fetchPlayerImage' | 'fetchClubChart' | 'fetchClubImage'
+>;
+
 export type ChartImageKind = 'player' | 'club';
 
 export type ChartFailure =
@@ -39,6 +50,7 @@ export interface GeneratedChartImage {
   readonly fileName: string;
   readonly width: number;
   readonly height: number;
+  readonly source: 'brawltools' | 'stored';
 }
 
 export type ChartImageResult =
@@ -54,6 +66,8 @@ export interface LoadOrRenderChartInput {
   readonly now?: Date | undefined;
   /** Injected for isolated tests. */
   readonly db?: Db | undefined;
+  /** Injected BrawlTools enrichment client; defaults to a fail-open client. */
+  readonly brawlTools?: BrawlToolsChartSource | undefined;
 }
 
 interface CacheRow {
@@ -216,6 +230,23 @@ async function buildPlayerModel(
     case 'duo_wins':
       series = [{ label: 'Duo wins', value: player.duoVictories ?? 0 }];
       break;
+    case 'win_rate': {
+      const byMode = new Map<string, { wins: number; total: number }>();
+      for (const battle of battleView?.battles ?? []) {
+        if (battle.mode === null || battle.mode.trim() === '') continue;
+        const entry = byMode.get(battle.mode) ?? { wins: 0, total: 0 };
+        entry.total += 1;
+        if (battle.result === 'victory') entry.wins += 1;
+        byMode.set(battle.mode, entry);
+      }
+      series = [...byMode.entries()]
+        .map(([mode, counts]) => ({
+          label: mode,
+          value: Math.round((counts.wins / counts.total) * 100),
+        }))
+        .sort((left, right) => right.value - left.value || left.label.localeCompare(right.label));
+      break;
+    }
   }
 
   const stats = compactStats([
@@ -302,6 +333,11 @@ async function buildClubModel(
           : [{ label: labelForDate(point.capturedAt, false), value }];
       });
       break;
+    case 'win_rate':
+      // Club win-rate-by-mode is not available from stored snapshots; the
+      // player chart uses local battle records for this option.
+      series = [];
+      break;
   }
 
   const stats = compactStats([
@@ -367,12 +403,47 @@ async function readCachedImage(
     fileName: chartFileName(input, nowMs),
     width: finiteNumber(row.width) ?? 1200,
     height: finiteNumber(row.height) ?? 700,
+    source: 'stored',
   };
 }
 
 function chartFileName(input: LoadOrRenderChartInput, nowMs: number): string {
   const subject = cleanTag(input.tag) || input.kind;
   return `brawlhub-${input.kind}-${subject}-${input.option}-${new Date(nowMs).toISOString().slice(0, 10)}.png`;
+}
+
+/** Try BrawlTools first; any failure returns null so stored rendering continues. */
+async function tryBrawlToolsChart(
+  input: LoadOrRenderChartInput,
+  client: BrawlToolsChartSource,
+  nowMs: number,
+): Promise<GeneratedChartImage | null> {
+  try {
+    const chartOption = brawlToolsChartOptionForMode(input.option);
+    let png: Buffer | null = null;
+    if (chartOption !== null) {
+      png =
+        input.kind === 'player'
+          ? await client.fetchPlayerChart(input.tag, chartOption)
+          : await client.fetchClubChart(input.tag, chartOption);
+    } else if (input.kind === 'player' && input.option === 'win_rate') {
+      const imageOption = brawlToolsImageOptionForMode('win_rate');
+      if (imageOption !== null) png = await client.fetchPlayerImage(input.tag, imageOption);
+    }
+    if (png === null) return null;
+    return {
+      png,
+      fileName: chartFileName(input, nowMs),
+      width: 1200,
+      height: 700,
+      source: 'brawltools',
+    };
+  } catch (error) {
+    logger.warn('BrawlTools chart failed; using stored chart', {
+      reason: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
 }
 
 async function writeCachedImage(
@@ -404,11 +475,17 @@ async function writeCachedImage(
   }
 }
 
-/** Build (or reuse) a guild-scoped PNG chart from stored data only. */
+/** Build a PNG chart, preferring BrawlTools and falling back to stored data. */
 export async function loadOrRenderChart(input: LoadOrRenderChartInput): Promise<ChartImageResult> {
-  const db = input.db ?? createTrustedClient();
   const now = input.now ?? new Date();
+  const nowMs = now.getTime();
   const period = input.period ?? DEFAULT_PERIOD;
+
+  const brawlTools = input.brawlTools ?? createBrawlToolsClient();
+  const enhanced = await tryBrawlToolsChart(input, brawlTools, nowMs);
+  if (enhanced !== null) return { kind: 'ok', image: enhanced };
+
+  const db = input.db ?? createTrustedClient();
   const optionsHash = hash(
     JSON.stringify({ kind: input.kind, option: input.option, period, renderVersion: RENDER_VERSION }),
   );
@@ -425,16 +502,17 @@ export async function loadOrRenderChart(input: LoadOrRenderChartInput): Promise<
     optionsHash,
     built.fingerprint,
     built.clubId,
-    now.getTime(),
+    nowMs,
   );
   if (cached !== null) return { kind: 'ok', image: cached };
 
   const rendered = await renderChart(built.model);
   const image: GeneratedChartImage = {
     png: rendered.png,
-    fileName: chartFileName(input, now.getTime()),
+    fileName: chartFileName(input, nowMs),
     width: rendered.width,
     height: rendered.height,
+    source: 'stored',
   };
   await writeCachedImage(
     db,

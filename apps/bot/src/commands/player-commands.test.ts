@@ -296,6 +296,9 @@ describe('/me command', () => {
       'highest',
       'season',
       'history',
+      'win_rate',
+      'match_card',
+      'last_matches',
     ]);
   });
 

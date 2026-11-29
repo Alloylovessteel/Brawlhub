@@ -75,6 +75,8 @@ export interface BrawlerAccessoryView {
   readonly id: number | null;
   readonly name: string | null;
   readonly level: number | null;
+  /** Optional BrawlTools CDN image URL derived from official accessory ids. */
+  readonly imageUrl?: string | null;
 }
 
 /** Lossless brawler detail used by `/brawlers list` and `/brawlers detail`. */

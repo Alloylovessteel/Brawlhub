@@ -8,6 +8,9 @@ export const ME_IMAGE_MODES = [
   'highest',
   'season',
   'history',
+  'win_rate',
+  'match_card',
+  'last_matches',
 ] as const;
 
 export type MeImageMode = (typeof ME_IMAGE_MODES)[number];
@@ -25,6 +28,9 @@ export const ME_IMAGE_MODE_CHOICES: ReadonlyArray<{
   { name: 'Brawler Highest Trophies', value: 'highest' },
   { name: 'Season Progress', value: 'season' },
   { name: 'Player History', value: 'history' },
+  { name: 'Win Rate by Mode', value: 'win_rate' },
+  { name: 'Match Card', value: 'match_card' },
+  { name: 'Last Matches', value: 'last_matches' },
 ];
 
 export function isMeImageMode(value: string | null | undefined): value is MeImageMode {

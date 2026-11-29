@@ -33,8 +33,9 @@ Variables (from `.env.example`):
 | Supabase | `SUPABASE_SERVICE_ROLE_KEY` | Server-only key; bypasses RLS, trusted jobs only. |
 | Supabase | `DATABASE_URL` | Direct Postgres connection used by `npm run db:migrate`. |
 | Brawl Stars | `BRAWL_STARS_API_KEY` | Official developer key, sent as `Authorization: Bearer <key>`; no token endpoint or caching. This remains the top-priority source for verification, sync and stats. |
-| BrawlTools | `BRAWLTOOLS_API_KEY` | Optional, separate key used only for `/me image` enhancement via `X-API-Key`. Never combine it with `BRAWL_STARS_API_KEY`. |
-| BrawlTools | `BRAWLTOOLS_BASE_URL` | Optional base URL override (default `https://api.brawltools.net`). |
+| BrawlTools | `BRAWLTOOLS_API_KEY` | Optional, separate key sent only as `X-API-Key`; never combine it with `BRAWL_STARS_API_KEY` or log it. |
+| BrawlTools | `BRAWLTOOLS_BASE_URL` | Optional API base URL override (default `https://api.brawltools.net`). |
+| BrawlTools | `BRAWLTOOLS_CDN_BASE_URL` | Optional secondary static-asset CDN base URL (default `https://cdn.brawltools.net`). |
 | BrawlTools | `BRAWLTOOLS_TIMEOUT_MS` | Optional per-request timeout in ms (default `8000`, clamped to `1`–`60000`). |
 | Brawl Stars | `BRAWL_STARS_BASE_URL` | API base URL (default `https://api.brawlstars.com/v1`). |
 | Brawl Stars | `SYNC_INTERVAL_MINUTES` | Sync cadence in minutes (default `15`, clamped to `1`–`1440`). |
@@ -56,14 +57,18 @@ Variables (from `.env.example`):
 
 Only `NEXT_PUBLIC_*` is exposed to browsers. Keep every other value server-side.
 
-### Optional BrawlTools image enhancement
+### Optional BrawlTools enrichment
 
-BrawlHub always loads the player through the official Brawl Stars API first. For `/me image`, it then *optionally* asks BrawlTools for a matching preset image:
+BrawlHub always loads players, clubs, verification and reports from the official Brawl Stars API or stored official snapshots first. BrawlTools is only layered on top:
 
-- profile → Classic Player Image, brawler → Detailed Brawler, rank → Brawler Ranks, trophies → Brawler Trophy, highest → Highest Trophy, season → Season Progress, history → Last Matches.
-- Every `/me image` preset tries BrawlTools first. Club-log PNGs stay local because BrawlTools has no equivalent for the per-member roster digest.
-- A successful BrawlTools image is converted to PNG and credited with `Image by BrawlTools` in the message.
-- Any failure — missing key, rate limit, daily/monthly quota, invalid response, network error — returns the existing locally rendered image silently. BrawlTools is never a hard dependency.
+- `/me image` presets try BrawlTools first: profile → Classic Player, brawler → Detailed Brawler, rank → Brawler Ranks, trophies → Brawler Trophy, highest → Highest Trophy, season → Season Progress, history/last_matches → Last Matches, win_rate → Current Win Rate, match_card → Match Card.
+- `/me chart` and club chart/image styles try BrawlTools first, then fall back to locally rendered stored-data charts.
+- `/player ranked-history`, `/player trophy-seasons`, `/player push-stats` and `/player best-performance` use BrawlTools JSON when available and otherwise use stored official data.
+- `/clubs history`, `/clubs log` and `/clubs compare view:history|chart|image` add clearly labelled BrawlTools context without overwriting stored official values.
+- Club-log PNGs stay local because BrawlTools has no equivalent for the per-member roster digest.
+- Static assets fall back to `https://cdn.brawltools.net` only when BrawlAPI misses or returns its internal Brawlify fallback: player icons, club badges, brawler portraits, map art, star powers, gadgets, hypercharges and gears.
+- A successful BrawlTools image is converted to PNG and credited with `Image by BrawlTools`; JSON context is labelled as BrawlTools data.
+- Any failure — rate limit, daily quota, invalid response, network error — returns the existing stored/local data silently. BrawlTools is never a hard dependency.
 - The free tier works without a key, but a separate `BRAWLTOOLS_API_KEY` raises the limits. Keep it in its own variable and never log it.
 
 ## Discord developer portal steps

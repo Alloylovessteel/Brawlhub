@@ -396,6 +396,10 @@ describe('Option 3 anchor option preservation', () => {
       'battles',
       'clubs',
       'compare',
+      'ranked-history',
+      'trophy-seasons',
+      'push-stats',
+      'best-performance',
     ]);
   });
 });

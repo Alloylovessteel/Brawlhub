@@ -11,6 +11,7 @@ import {
 } from 'discord.js';
 import type { CommandComponentInteraction } from '../discord/interactions.js';
 import { getBotConfig } from '../config';
+import { fetchBrawlToolsClubImage } from '../clubs/brawltools-enrichment.js';
 import { buildClubsPageEmbed, paginateClubs } from '../clubs/embed';
 import type { ClubSummary } from '../clubs/types';
 import { loadClubSummaries } from '../clubs/service';
@@ -55,9 +56,33 @@ function buildClubOpenRow(page: { readonly items: readonly ClubSummary[] }): Act
   );
 }
 
+const OVERVIEW_STYLES = ['classic', 'image', 'chart'] as const;
+type OverviewStyle = (typeof OVERVIEW_STYLES)[number];
+
 export const clubsCommandData = new SlashCommandBuilder()
   .setName(COMMAND_NAME)
-  .setDescription('List all clubs registered with BrawlHub');
+  .setDescription('List all clubs registered with BrawlHub')
+  .addStringOption((option) =>
+    option
+      .setName('tag')
+      .setDescription('Registered club tag for image or chart style')
+      .setAutocomplete(true)
+      .setRequired(false)
+      .setMaxLength(11),
+  )
+  .addStringOption((option) => {
+    option.setName('style').setDescription('Overview style').setRequired(false);
+    for (const value of OVERVIEW_STYLES) {
+      option.addChoices({ name: value, value });
+    }
+    return option;
+  });
+
+function overviewStyle(value: string | null): OverviewStyle {
+  return value !== null && (OVERVIEW_STYLES as readonly string[]).includes(value)
+    ? (value as OverviewStyle)
+    : 'classic';
+}
 
 async function buildPage(guildId: string | null, pageNumber: number) {
   const summaries = await loadClubSummaries(guildId);
@@ -78,6 +103,68 @@ async function buildPage(guildId: string | null, pageNumber: number) {
 export async function handleClubs(interaction: ChatInputCommandInteraction): Promise<void> {
   try {
     await interaction.deferReply();
+    const style = overviewStyle(interaction.options.getString('style', false));
+    if (style !== 'classic') {
+      if (interaction.guildId === null) {
+        await interaction.editReply({
+          content: 'Club images and charts are only available in a server.',
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+
+      let tag = cleanTag(interaction.options.getString('tag', false) ?? '');
+      if (tag === '') {
+        const summaries = await loadClubSummaries(interaction.guildId);
+        tag = cleanTag(summaries[0]?.club.tag ?? '');
+      }
+      if (tag === '') {
+        await interaction.editReply({
+          content: 'No registered clubs are available for an overview image.',
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+
+      if (style === 'image') {
+        const png = await fetchBrawlToolsClubImage(tag, 1);
+        if (png !== null) {
+          await interaction.editReply({
+            content: `Image by BrawlTools · club \`#${tag}\``,
+            files: [new AttachmentBuilder(png, { name: `brawlhub-club-${tag}-image.png` })],
+            components: [],
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+      }
+
+      const result = await loadOrRenderChart({
+        guildId: interaction.guildId,
+        kind: 'club',
+        tag,
+        option: 'trophies',
+        period: '90d',
+      });
+      if (result.kind === 'failure') {
+        await interaction.editReply({
+          content: chartFailureMessage(result.failure),
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      await interaction.editReply({
+        content:
+          result.image.source === 'brawltools'
+            ? `Image by BrawlTools · club \`#${tag}\``
+            : `Stored trophy history for club \`#${tag}\``,
+        files: [new AttachmentBuilder(result.image.png, { name: result.image.fileName })],
+        components: [],
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+
     const page = await buildPage(interaction.guildId, 1);
     await interaction.editReply({ ...page, allowedMentions: { parse: [] } });
   } catch (error) {
@@ -155,7 +242,10 @@ export async function handleClubChart(
       return;
     }
     await interaction.editReply({
-      content: `Stored trophy history for club \`#${tag}\``,
+      content:
+        result.image.source === 'brawltools'
+          ? `Image by BrawlTools · club \`#${tag}\``
+          : `Stored trophy history for club \`#${tag}\``,
       files: [new AttachmentBuilder(result.image.png, { name: result.image.fileName })],
       components: [],
       allowedMentions: { parse: [] },

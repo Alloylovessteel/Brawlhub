@@ -145,7 +145,14 @@ describe('buildPlayerCardImage', () => {
         modeStats: [{ label: 'Gem Grab', wins: 3, matches: 5, winRate: 60 }],
       });
       const metadata = await sharp(buffer).metadata();
-      const expectedHeight = mode === 'history' ? 1800 : gridModes.has(mode) ? 1500 : mode === 'season' ? 1120 : 650;
+      const expectedHeight =
+        mode === 'history' || mode === 'last_matches'
+          ? 1800
+          : gridModes.has(mode)
+            ? 1500
+            : mode === 'season'
+              ? 1120
+              : 650;
 
       expect(metadata.format, mode).toBe('png');
       expect(metadata.width, mode).toBe(1200);

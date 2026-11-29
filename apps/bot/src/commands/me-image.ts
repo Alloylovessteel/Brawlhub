@@ -178,10 +178,13 @@ async function loadBattleData(
 /** Resolve static portraits for the brawlers shown by a grid/focus preset. */
 async function resolveModePortraits(
   profileBrawlers: ReadonlyArray<{ readonly name: string; readonly trophies: number }>,
+  brawlerIds: ReadonlyMap<string, number | null> = new Map(),
 ): Promise<Record<string, string | null>> {
   const sorted = [...profileBrawlers].sort((left, right) => right.trophies - left.trophies);
   const names = sorted.slice(0, 24).map((brawler) => brawler.name);
-  const urls = await Promise.all(names.map((name) => resolveBrawlerPortraitUrl(name)));
+  const urls = await Promise.all(
+    names.map((name) => resolveBrawlerPortraitUrl(name, { brawlerId: brawlerIds.get(name) ?? null })),
+  );
   return Object.fromEntries(names.map((name, index) => [name, urls[index] ?? null]));
 }
 
@@ -234,6 +237,7 @@ export async function handleMeImage(interaction: ChatInputCommandInteraction): P
 
     const profile = profileResult.value;
     const details = brawlerResult?.kind === 'ok' ? brawlerResult.value.brawlers : [];
+    const brawlerIds = new Map(details.map((brawler) => [brawler.name, brawler.id] as const));
     const fullBrawlers = details
       .map(toCardBrawler)
       .filter((brawler): brawler is PlayerBrawler => brawler !== null);
@@ -245,7 +249,9 @@ export async function handleMeImage(interaction: ChatInputCommandInteraction): P
       .slice(0, 3);
     const [playerIconUrl, ...brawlerPortraitUrls] = await Promise.all([
       resolvePlayerIconUrl(profile.player.iconId),
-      ...topBrawlers.map((brawler) => resolveBrawlerPortraitUrl(brawler.name)),
+      ...topBrawlers.map((brawler) =>
+        resolveBrawlerPortraitUrl(brawler.name, { brawlerId: brawlerIds.get(brawler.name) ?? null }),
+      ),
     ]);
 
     let assets: PlayerCardAssets = {
@@ -255,7 +261,7 @@ export async function handleMeImage(interaction: ChatInputCommandInteraction): P
     };
     let options: PlayerCardOptions = { mode, brawlers: cardBrawlers, now };
 
-    if (mode === 'season') {
+    if (mode === 'season' || mode === 'win_rate' || mode === 'match_card' || mode === 'last_matches') {
       const config = getBotConfig();
       const seasonWindow = {
         start: config.seasonStartIso ?? null,
@@ -264,6 +270,7 @@ export async function handleMeImage(interaction: ChatInputCommandInteraction): P
       let snapshots: readonly PlayerSnapshotPoint[] = [];
       let battles: readonly PlayerBattleRecord[] = [];
       let modeStats: readonly ModeWinStat[] = [];
+      let historySummary: PlayerHistorySummary | null = null;
 
       // Stored history is guild-scoped. Without a guild we can only show the
       // official current trophy point, never cross-guild graph data.
@@ -279,9 +286,19 @@ export async function handleMeImage(interaction: ChatInputCommandInteraction): P
         snapshots = history.snapshots;
         battles = battleData.battles;
         modeStats = battleData.modeStats;
+        historySummary = history.summary;
       }
 
-      options = { mode, brawlers: cardBrawlers, now, seasonWindow, snapshots, battles, modeStats };
+      options = {
+        mode,
+        brawlers: cardBrawlers,
+        now,
+        seasonWindow,
+        snapshots,
+        battles,
+        modeStats,
+        history: historySummary,
+      };
     } else if (mode === 'history') {
       const history = await loadHistoryData(resolved.tag, interaction.guildId, '30d', now);
       options = { mode, brawlers: cardBrawlers, now, history: history.summary, snapshots: history.snapshots };
@@ -294,7 +311,7 @@ export async function handleMeImage(interaction: ChatInputCommandInteraction): P
       };
       assets = {
         ...assets,
-        allBrawlerPortraitUrls: await resolveModePortraits(cardBrawlers),
+        allBrawlerPortraitUrls: await resolveModePortraits(cardBrawlers, brawlerIds),
       };
     }
 

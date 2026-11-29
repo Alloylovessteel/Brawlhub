@@ -15,7 +15,8 @@ export type ChartOption =
   | 'monthly_activity'
   | 'vs_wins'
   | 'solo_wins'
-  | 'duo_wins';
+  | 'duo_wins'
+  | 'win_rate';
 
 export const CHART_OPTIONS: readonly ChartOption[] = [
   'trophies',
@@ -27,6 +28,7 @@ export const CHART_OPTIONS: readonly ChartOption[] = [
   'vs_wins',
   'solo_wins',
   'duo_wins',
+  'win_rate',
 ];
 
 export function isChartOption(value: string): value is ChartOption {

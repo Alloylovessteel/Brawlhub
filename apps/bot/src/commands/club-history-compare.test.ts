@@ -32,10 +32,19 @@ const mocks = vi.hoisted(() => ({
     getRegisteredClubs: vi.fn(),
     filterRegisteredClubs: vi.fn(),
   },
+  brawltools: {
+    createBrawlToolsClient: vi.fn((): unknown => ({
+      fetchClubHistory: vi.fn(async () => null),
+      fetchClubLog: vi.fn(async () => null),
+      fetchClubChart: vi.fn(async () => null),
+      fetchClubImage: vi.fn(async () => null),
+    })),
+  },
 }));
 
 vi.mock('../config', () => ({ getBotConfig: () => mocks.config }));
 vi.mock('../clubs/service', () => mocks.service);
+vi.mock('../brawltools/client.js', () => mocks.brawltools);
 
 import { handleClubCompare, handleClubCompareAutocomplete } from './club-compare';
 import { handleClubHistory, handleClubHistoryAutocomplete, handleClubHistoryComponent } from './club-history';
@@ -202,11 +211,22 @@ function replyPayload(
   return (interaction[method] as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as any;
 }
 
+function noTools() {
+  return {
+    fetchClubHistory: vi.fn(async () => null),
+    fetchClubLog: vi.fn(async () => null),
+    fetchClubChart: vi.fn(async () => null),
+    fetchClubImage: vi.fn(async () => null),
+  };
+}
+
 beforeEach(() => {
   mocks.service.loadHistoryView.mockReset();
   mocks.service.loadCompareView.mockReset();
   mocks.service.getRegisteredClubs.mockReset();
   mocks.service.filterRegisteredClubs.mockReset();
+  mocks.brawltools.createBrawlToolsClient.mockReset();
+  mocks.brawltools.createBrawlToolsClient.mockReturnValue(noTools());
 });
 
 describe('/clubs history command', () => {
@@ -230,6 +250,33 @@ describe('/clubs history command', () => {
     expect(payload.components?.[0].toJSON().components[0]?.custom_id).toBe(
       'club-history:page:2:30d|2C0Y',
     );
+  });
+
+  it('adds labelled BrawlTools history context above stored snapshots', async () => {
+    mocks.brawltools.createBrawlToolsClient.mockReturnValue({
+      ...noTools(),
+      fetchClubHistory: vi.fn(async () => [
+        {
+          timestamp: Math.floor(Date.now() / 1000) - 3600,
+          trophies: 123_456,
+          threeVsThreeWins: 12,
+          soloWins: 3,
+          duoWins: 4,
+          members: 28,
+          vices: 2,
+          elders: 3,
+        },
+      ]),
+    });
+    mocks.service.loadHistoryView.mockResolvedValue(historyResult(2));
+    const interaction = chatInteraction({ tag: '#2c0y' });
+
+    await handleClubHistory(interaction);
+
+    const payload = replyPayload(interaction, 'editReply');
+    expect(payload.content).toContain('BrawlTools context');
+    expect(payload.content).toContain('123,456 trophies');
+    expect(payload.embeds[0].toJSON().fields[0].name).toBe('Stored Snapshots');
   });
 
   it('restores period and tag from history pagination buttons', async () => {
@@ -322,6 +369,48 @@ describe('/clubs compare command', () => {
       (field: { name: string; value: string }) => field.name === 'Total Trophies',
     )?.value ?? '';
     expect(totalTrophies.replace(/\*\*|`/g, '')).toContain('Leader: Alpha (#2C0Y)');
+  });
+
+  it('adds BrawlTools history for both clubs when view:history is requested', async () => {
+    const fetchClubHistory = vi.fn(async (tag: string) => [
+      {
+        timestamp: Math.floor(Date.now() / 1000) - 3600,
+        trophies: tag === '2C0Y' ? 100_000 : 90_000,
+        threeVsThreeWins: 1,
+        soloWins: 2,
+        duoWins: 3,
+        members: 20,
+        vices: 1,
+        elders: 2,
+      },
+    ]);
+    mocks.brawltools.createBrawlToolsClient.mockReturnValue({ ...noTools(), fetchClubHistory });
+    mocks.service.loadCompareView.mockResolvedValue(compareResult(true));
+    const interaction = chatInteraction({ first: '2C0Y', second: 'Q8VR', view: 'history' });
+
+    await handleClubCompare(interaction);
+
+    const payload = replyPayload(interaction, 'editReply');
+    expect(fetchClubHistory).toHaveBeenCalledWith('2C0Y', 30);
+    expect(fetchClubHistory).toHaveBeenCalledWith('Q8VR', 30);
+    expect(payload.content).toContain('BrawlTools context');
+    expect(payload.content).toContain('100,000 trophies');
+    expect(payload.content).toContain('90,000 trophies');
+  });
+
+  it('attaches BrawlTools club charts with credit when view:chart is requested', async () => {
+    const fetchClubChart = vi.fn(async () => Buffer.from('chart-png'));
+    mocks.brawltools.createBrawlToolsClient.mockReturnValue({ ...noTools(), fetchClubChart });
+    mocks.service.loadCompareView.mockResolvedValue(compareResult(true));
+    const interaction = chatInteraction({ first: '2C0Y', second: 'Q8VR', view: 'chart' });
+
+    await handleClubCompare(interaction);
+
+    const payload = replyPayload(interaction, 'editReply');
+    expect(fetchClubChart).toHaveBeenCalledWith('2C0Y', 3);
+    expect(fetchClubChart).toHaveBeenCalledWith('Q8VR', 3);
+    expect(payload.content).toContain('Images by BrawlTools');
+    expect(payload.files).toHaveLength(2);
   });
 
   it('warns when the two clubs have different snapshot times', async () => {
