@@ -102,7 +102,7 @@ export const HELP_CATEGORIES: readonly HelpCategory[] = [
       {
         name: 'verify',
         usage:
-          '/verify tag tag:<tag> | /verify check | /verify cancel | /verify status | /verify info | /verify settings | /verify list | /verify set-verified-role | /verify set-unverified-role | /verify set-verification-log-channel',
+          '/verify tag tag:<tag> | /verify check | /verify cancel | /verify status | /verify info | /verify settings | /verify list | /verify links set user:@USER tag:<tag> | /verify set-verified-role | /verify set-unverified-role | /verify set-verification-log-channel',
         description:
           'Verify ownership of a Brawl Stars account with automatic icon checks and manage verified links, identity data, verified/unverified roles and the verification log channel. `/verify check` remains an immediate fallback.',
         permission: 'members:verify for staff actions and clubs:write for verification roles/log channel',

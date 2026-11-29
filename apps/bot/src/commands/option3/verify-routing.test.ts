@@ -63,6 +63,13 @@ describe('/verify routing', () => {
     expect(mocks.handleMemberVerify).not.toHaveBeenCalled();
   });
 
+  it('routes grouped links set to the staff global link handler', async () => {
+    await handleVerifyAnchor(chat('links', 'set'));
+
+    expect(mocks.handleTag).toHaveBeenCalledOnce();
+    expect(mocks.handleMemberVerify).not.toHaveBeenCalled();
+  });
+
   it('routes grouped unverify-one tag to the staff revoke handler', async () => {
     await handleVerifyAnchor(chat('unverify-one', 'tag'));
 

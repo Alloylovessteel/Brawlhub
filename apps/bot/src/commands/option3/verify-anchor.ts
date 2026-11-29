@@ -50,6 +50,19 @@ async function replyUnknown(interaction: ChatInputCommandInteraction): Promise<v
   }
 }
 
+export const tagSetCommandData = new SlashCommandBuilder()
+  .setName('tag-set')
+  .setDescription('Link a Discord user to a Brawl Stars player as fully verified')
+  .addUserOption((option) =>
+    option.setName('user').setDescription('The Discord user').setRequired(true),
+  )
+  .addStringOption((option) =>
+    option.setName('tag').setDescription('Brawl Stars player tag').setRequired(true),
+  )
+  .addStringOption((option) =>
+    option.setName('reason').setDescription('Optional staff reason').setRequired(false),
+  );
+
 /* -------------------------------------------------------------------------- */
 /* /verify                                                                     */
 /* -------------------------------------------------------------------------- */
@@ -169,7 +182,19 @@ export const verifyAnchorData = verifyBuilder
       ),
     );
     return group;
-  });
+  })
+  .addSubcommandGroup((group) =>
+    group
+      .setName('links')
+      .setDescription('Manage verified account links')
+      .addSubcommand(() =>
+        subcommandWithOptions(
+          tagSetCommandData,
+          'set',
+          'Staff-link a Discord user to a Brawl Stars player',
+        ),
+      ),
+  );
 
 const playerVerificationRoutes: Readonly<Record<string, string>> = {
   tag: 'start',
@@ -199,6 +224,15 @@ export async function handleVerifyAnchor(interaction: ChatInputCommandInteractio
 
   if (group === 'find') {
     await handleFind(asLegacyChatInput(interaction, { group: 'find', subcommand }));
+    return;
+  }
+
+  if (group === 'links') {
+    if (subcommand === 'set') {
+      await handleTagSet(asLegacyChatInput(interaction, { group: null, subcommand: 'set' }));
+      return;
+    }
+    await replyUnknown(interaction);
     return;
   }
 
@@ -280,19 +314,6 @@ export async function handleVerifyAnchorAutocomplete(
 /* -------------------------------------------------------------------------- */
 /* /tag-set                                                                    */
 /* -------------------------------------------------------------------------- */
-
-export const tagSetCommandData = new SlashCommandBuilder()
-  .setName('tag-set')
-  .setDescription('Link a Discord user to a Brawl Stars player as fully verified')
-  .addUserOption((option) =>
-    option.setName('user').setDescription('The Discord user').setRequired(true),
-  )
-  .addStringOption((option) =>
-    option.setName('tag').setDescription('Brawl Stars player tag').setRequired(true),
-  )
-  .addStringOption((option) =>
-    option.setName('reason').setDescription('Optional staff reason').setRequired(false),
-  );
 
 export async function handleTagSet(interaction: ChatInputCommandInteraction): Promise<void> {
   await handleTag(asLegacyChatInput(interaction, { group: 'tag', subcommand: 'set' }));

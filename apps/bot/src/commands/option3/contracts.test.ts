@@ -417,6 +417,7 @@ describe('Option 3 anchor option preservation', () => {
       'set-verification-log-channel',
       'clear-verification-log-channel',
       'accounts',
+      'links',
     ]);
 
     expect(optionNamed(optionNamed(verifyOptions, 'tag').options ?? [], 'tag')).toMatchObject({
