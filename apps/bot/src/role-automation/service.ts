@@ -1279,6 +1279,26 @@ export async function reconcileGuildRoles(
       });
     }
 
+    if (members !== null) {
+      // Join events cover new members; a full reconcile is the bounded backfill
+      // for members who joined before the unverified role was enabled. Verified
+      // users are skipped so the unverified role stays the inverse of a main link.
+      const linkedUserIds = new Set(context.links.map((link) => link.discordUserId));
+      for (const [discordUserId, member] of members) {
+        if (processed.has(discordUserId) || linkedUserIds.has(discordUserId)) continue;
+        processed.add(discordUserId);
+        await applyForMember({
+          guildId: parsedGuildId,
+          member,
+          desired: undefined,
+          context,
+          db,
+          counts,
+          addUnverifiedRoles: true,
+        });
+      }
+    }
+
     if (members === null) {
       // The full roster is unavailable. Every active assignment user still gets
       // an individual member lookup, including users with no desired role. Only

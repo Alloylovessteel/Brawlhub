@@ -491,6 +491,43 @@ describe('unverify role restoration', () => {
   });
 });
 
+describe('unverified role backfill', () => {
+  beforeEach(() => {
+    (listGuildVerifiedLinks as any).mockResolvedValue([]);
+    (listActiveVerifiedLinksForDiscordUsers as any).mockResolvedValue([]);
+  });
+
+  it('assigns the unverified role to 300 unlinked members during a full reconcile', async () => {
+    const fake = createUnverifiedFakeDb();
+    const members = new Map(
+      Array.from({ length: 300 }, (_, index) => {
+        const id = `member-${String(index).padStart(3, '0')}`;
+        return [id, unverifiedMember(id)] as const;
+      }),
+    );
+    const guild = {
+      id: GUILD_ID,
+      members: { fetch: vi.fn(async () => members) },
+      roles: { cache: new Map(), fetch: vi.fn(async () => undefined) },
+    } as unknown as Guild;
+
+    const result = await reconcileGuildRoles(guild, GUILD_ID, { db: fake.db as any });
+
+    expect(result.rolesAdded).toBe(300);
+    for (const member of members.values()) {
+      expect(member.roles.add).toHaveBeenCalledWith(UNVERIFIED_ROLE, 'BrawlHub auto roles');
+    }
+    expect(
+      fake.calls.filter(
+        (call) =>
+          call.table === 'guild_role_assignments' &&
+          call.operation === 'insert' &&
+          call.row?.['source_kind'] === 'unverified',
+      ),
+    ).toHaveLength(300);
+  });
+});
+
 describe('unverified join handler', () => {
   beforeEach(() => {
     (listGuildVerifiedLinks as any).mockResolvedValue([]);
