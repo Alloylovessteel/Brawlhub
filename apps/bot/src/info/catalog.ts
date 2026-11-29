@@ -37,14 +37,14 @@ export const HELP_CATEGORIES: readonly HelpCategory[] = [
         usage:
           '/me profile [tag:PLAYERTAG] | /me image [tag:PLAYERTAG] [mode:profile|brawler|rank|trophies|highest|season|history]',
         description:
-          'Show an interactive player overview, or post a public BrawlTools-style player image in the channel. Leave tag blank to use your verified player. Mode picks Player Profile, Brawler, Brawler Rank, Brawler Trophies, Brawler Highest Trophies, Season Progress or Player History.',
+          'Requires verification. Show an interactive player overview, or post a public BrawlTools-style player image in the channel. Leave tag blank to use your verified player; tag is only an override for verified users. Mode picks Player Profile, Brawler, Brawler Rank, Brawler Trophies, Brawler Highest Trophies, Season Progress or Player History.',
       },
       {
         name: 'brawlers',
         usage:
           '/brawlers list [tag:PLAYERTAG] [sort:trophies] [filter:all] | /brawlers detail name:BRAWLER [tag:PLAYERTAG]',
         description:
-          'Show a player’s full brawler roster from official data, with sorting, filtering and full details for one brawler.',
+          'Requires verification. Show a player’s full brawler roster from official data, with sorting, filtering and full details for one brawler.',
       },
       {
         name: 'player',

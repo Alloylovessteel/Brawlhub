@@ -256,7 +256,7 @@ beforeEach(() => {
   for (const fn of Object.values(mocks.service)) fn.mockReset();
   mocks.resolvePlayerIconUrl.mockReset().mockResolvedValue(null);
   mocks.resolveBrawlerPortraitUrl.mockReset().mockResolvedValue(null);
-  mocks.verification.findVerifiedPlayerForDiscordUser.mockReset().mockResolvedValue(null);
+  mocks.verification.findVerifiedPlayerForDiscordUser.mockReset().mockResolvedValue({ tag: '2C0Y' });
   mocks.meLive.handleMeLive.mockReset();
   mocks.meLive.handleMeLiveStop.mockReset();
   mocks.meChart.handleMeChart.mockReset();
@@ -334,6 +334,17 @@ describe('/me command', () => {
     await handleMe(interaction);
 
     expect(mocks.service.loadPlayerProfile).not.toHaveBeenCalled();
+    expect(payload(interaction, 'editReply').content).toContain('/verify tag');
+  });
+
+  it('rejects an explicit tag when the caller is not verified', async () => {
+    mocks.verification.findVerifiedPlayerForDiscordUser.mockResolvedValue(null);
+    const interaction = chatInteraction({ tag: '#2c0y' });
+
+    await handleMe(interaction);
+
+    expect(mocks.service.loadPlayerProfile).not.toHaveBeenCalled();
+    expect(payload(interaction, 'editReply').content).toContain('do not have a verified Brawl Stars player');
     expect(payload(interaction, 'editReply').content).toContain('/verify tag');
   });
 

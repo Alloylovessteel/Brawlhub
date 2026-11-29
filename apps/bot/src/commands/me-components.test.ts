@@ -86,6 +86,7 @@ interface ReplyPayload {
   readonly content?: string | null;
   readonly embeds?: unknown[];
   readonly components?: Array<{ components: Array<{ data: { custom_id?: string } }> }>;
+  readonly allowedMentions?: { readonly parse?: readonly string[] };
 }
 
 function editPayload(interaction: ChatInputCommandInteraction | CommandComponentInteraction): ReplyPayload {
@@ -122,7 +123,7 @@ beforeEach(() => {
   for (const fn of Object.values(mocks.service)) fn.mockReset();
   mocks.resolvePlayerIconUrl.mockReset().mockResolvedValue(null);
   mocks.resolveBrawlerPortraitUrl.mockReset().mockResolvedValue(null);
-  mocks.verification.findVerifiedPlayerForDiscordUser.mockReset().mockResolvedValue(null);
+  mocks.verification.findVerifiedPlayerForDiscordUser.mockReset().mockResolvedValue({ tag: '2C0Y' });
   mocks.service.loadPlayerProfile.mockResolvedValue(okProfile());
   mocks.service.loadPlayerBrawlers.mockResolvedValue(okBrawlers());
   mocks.service.loadPlayerHistory.mockResolvedValue(okStored());
@@ -131,6 +132,18 @@ beforeEach(() => {
 });
 
 describe('interactive /me', () => {
+  it('requires verification even when a tag is supplied', async () => {
+    mocks.verification.findVerifiedPlayerForDiscordUser.mockResolvedValue(null);
+    const command = chatInteraction();
+
+    await handleMe(command);
+
+    expect(mocks.service.loadPlayerProfile).not.toHaveBeenCalled();
+    expect(editPayload(command).content).toContain('do not have a verified Brawl Stars player');
+    expect(editPayload(command).content).toContain('/verify tag');
+    expect(editPayload(command).allowedMentions).toEqual({ parse: [] });
+  });
+
   it('creates an actor-bound session and rotates the nonce after a section switch', async () => {
     const command = chatInteraction();
     await handleMe(command);

@@ -26,7 +26,7 @@ function addTagOption(subcommand: SlashCommandSubcommandBuilder): SlashCommandSu
   subcommand.addStringOption((option) =>
     option
       .setName('tag')
-      .setDescription('Player tag, for example #PLAYERTAG. Leave blank to use your verified player.')
+      .setDescription('Requires verification. Optional tag override; leave blank for your verified player.')
       .setAutocomplete(true)
       .setRequired(false)
       .setMaxLength(11),

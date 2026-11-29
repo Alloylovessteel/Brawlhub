@@ -48,7 +48,7 @@ import type {
   PlayerBrawlerDetail,
   PlayerBrawlersView,
 } from '../players/types';
-import { findVerifiedPlayerForDiscordUser } from '../verification/index.js';
+import { resolveVerifiedTag, verifiedTagErrorMessage } from './me-utils.js';
 import {
   replyPlayerLookupFailure,
   respondWithPlayerChoices,
@@ -113,7 +113,7 @@ export const brawlersCommandData = new SlashCommandBuilder()
   .addStringOption((option) =>
     option
       .setName('tag')
-      .setDescription('Player tag, for example #PLAYERTAG. Leave blank for your verified player.')
+      .setDescription('Requires verification. Optional tag override; leave blank for your verified player.')
       .setAutocomplete(true)
       .setRequired(false)
       .setMaxLength(11),
@@ -147,7 +147,7 @@ export const brawlerCommandData = new SlashCommandBuilder()
   .addStringOption((option) =>
     option
       .setName('tag')
-      .setDescription('Player tag, for example #PLAYERTAG. Leave blank for your verified player.')
+      .setDescription('Requires verification. Optional tag override; leave blank for your verified player.')
       .setAutocomplete(true)
       .setRequired(false)
       .setMaxLength(11),
@@ -223,17 +223,6 @@ function parseAction(customId: string): {
     return { kind, nonce };
   }
   return null;
-}
-
-async function resolveTag(interaction: ChatInputCommandInteraction): Promise<string | null> {
-  const explicit = interaction.options.getString('tag')?.trim() ?? '';
-  if (explicit !== '') return explicit;
-  try {
-    const verified = await findVerifiedPlayerForDiscordUser(interaction.user.id);
-    return verified?.tag ?? null;
-  } catch {
-    return null;
-  }
 }
 
 function visibleBrawlers(view: PlayerBrawlersView, sort: BrawlerSort, filter: BrawlerFilter) {
@@ -380,16 +369,15 @@ async function replyExpired(interaction: CommandComponentInteraction): Promise<v
 
 export async function handleBrawlers(interaction: ChatInputCommandInteraction): Promise<void> {
   await interaction.deferReply();
-  const tag = await resolveTag(interaction);
-  if (tag === null) {
+  const resolved = await resolveVerifiedTag(interaction);
+  if (resolved.kind !== 'ok') {
     await interaction.editReply({
-      content:
-        'No player tag was supplied and no verified Brawl Stars player is linked to you. ' +
-        'Use `/brawlers list tag:YOURTAG` or verify with `/verify tag tag:YOURTAG`.',
+      content: verifiedTagErrorMessage(resolved, '/brawlers list'),
       allowedMentions: { parse: [] },
     });
     return;
   }
+  const tag = resolved.tag;
 
   const rawSort = interaction.options.getString('sort', false) ?? 'trophies';
   const rawFilter = interaction.options.getString('filter', false) ?? 'all';
@@ -421,16 +409,15 @@ export async function handleBrawlers(interaction: ChatInputCommandInteraction): 
 export async function handleBrawler(interaction: ChatInputCommandInteraction): Promise<void> {
   await interaction.deferReply();
   const requestedName = interaction.options.getString('name', true).trim();
-  const tag = await resolveTag(interaction);
-  if (tag === null) {
+  const resolved = await resolveVerifiedTag(interaction);
+  if (resolved.kind !== 'ok') {
     await interaction.editReply({
-      content:
-        'No player tag was supplied and no verified Brawl Stars player is linked to you. ' +
-        'Use `/brawlers detail name:BRAWLER tag:YOURTAG` or verify with `/verify tag tag:YOURTAG`.',
+      content: verifiedTagErrorMessage(resolved, '/brawlers detail'),
       allowedMentions: { parse: [] },
     });
     return;
   }
+  const tag = resolved.tag;
 
   const result = await loadPlayerBrawlers({ tag, guildId: interaction.guildId });
   if (result.kind !== 'ok') {

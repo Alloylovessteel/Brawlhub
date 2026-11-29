@@ -105,7 +105,7 @@ beforeEach(() => {
   mocks.service.loadPlayerHistory.mockResolvedValue({ kind: 'not-found', tag: '2C0Y' });
   mocks.service.loadPlayerBattles.mockResolvedValue({ kind: 'not-found', tag: '2C0Y' });
   mocks.service.loadPlayerBrawlers.mockResolvedValue({ kind: 'not-found', tag: '2C0Y' });
-  mocks.verification.findVerifiedPlayerForDiscordUser.mockResolvedValue(null);
+  mocks.verification.findVerifiedPlayerForDiscordUser.mockResolvedValue({ tag: '2C0Y' });
   mocks.verification.listLinkedAccounts.mockResolvedValue(null);
   mocks.assets.resolvePlayerIconUrl.mockResolvedValue(null);
   mocks.assets.resolveBrawlerPortraitUrl.mockResolvedValue(null);
@@ -163,6 +163,19 @@ describe('/me image', () => {
     expect(reply.files).toHaveLength(1);
     expect(reply.files[0].name).toBe('brawlhub-2C0Y.png');
     expect(reply.content).toContain('Alpha');
+  });
+
+  it('refuses an explicit tag when the caller is not verified', async () => {
+    mocks.verification.findVerifiedPlayerForDiscordUser.mockResolvedValue(null);
+    const interaction = chatInteraction({ tag: '#2c0y' });
+
+    await handleMeImage(interaction);
+
+    expect(mocks.service.loadPlayerProfile).not.toHaveBeenCalled();
+    expect(mocks.card.buildPlayerCardImage).not.toHaveBeenCalled();
+    expect(payload(interaction).content).toContain('do not have a verified Brawl Stars player');
+    expect(payload(interaction).content).toContain('/verify tag');
+    expect(payload(interaction).files).toBeUndefined();
   });
 
   it('uses the verified player and labels linked alts', async () => {

@@ -176,6 +176,17 @@ describe('/brawlers handler', () => {
     expect(firstCustomId(editPayload(interaction))).toMatch(/^brawlers:sort:/);
   });
 
+  it('requires verification even when a tag is supplied', async () => {
+    mocks.findVerifiedPlayerForDiscordUser.mockResolvedValue(null);
+    const interaction = chat({ tag: '#2c0y' });
+
+    await handleBrawlers(interaction);
+
+    expect(mocks.loadPlayerBrawlers).not.toHaveBeenCalled();
+    expect(editPayload(interaction).content).toContain('do not have a verified Brawl Stars player');
+    expect(editPayload(interaction).content).toContain('/verify tag');
+  });
+
   it('rejects components created for another Discord user', async () => {
     const interaction = chat();
     await handleBrawlers(interaction);
@@ -191,6 +202,17 @@ describe('/brawlers handler', () => {
 });
 
 describe('/brawlers detail handler', () => {
+  it('requires verification for detail even when a tag is supplied', async () => {
+    mocks.findVerifiedPlayerForDiscordUser.mockResolvedValue(null);
+    const interaction = chat({ name: 'Nita', tag: '#2c0y' });
+
+    await handleBrawler(interaction);
+
+    expect(mocks.loadPlayerBrawlers).not.toHaveBeenCalled();
+    expect(editPayload(interaction).content).toContain('do not have a verified Brawl Stars player');
+    expect(editPayload(interaction).content).toContain('/verify tag');
+  });
+
   it('shows catalog brawlers with no profile stats without inventing values', async () => {
     const interaction = chat({ name: 'Nita' });
 
