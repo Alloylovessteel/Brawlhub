@@ -334,6 +334,10 @@ describe('Option 3 anchor option preservation', () => {
       'delete-me',
       'set-verified-role',
       'clear-verified-role',
+      'set-unverified-role',
+      'clear-unverified-role',
+      'set-verification-log-channel',
+      'clear-verification-log-channel',
       'accounts',
     ]);
 
@@ -358,6 +362,15 @@ describe('Option 3 anchor option preservation', () => {
     expect(
       optionNamed(optionNamed(verifyOptions, 'set-verified-role').options ?? [], 'role').type,
     ).toBe(8);
+    expect(
+      optionNamed(optionNamed(verifyOptions, 'set-unverified-role').options ?? [], 'role').type,
+    ).toBe(8);
+    expect(
+      optionNamed(
+        optionNamed(verifyOptions, 'set-verification-log-channel').options ?? [],
+        'channel',
+      ).type,
+    ).toBe(7);
   });
 
   it('builds the top-level /tag-set anchor with staff options', () => {

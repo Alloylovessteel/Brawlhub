@@ -1,3 +1,4 @@
+import { createLogger } from '@brawlhub/logging';
 import { mdList, mdSection } from '../discord/embed-format';
 import { EMBED_COLORS } from '../discord/embed-style';
 import {
@@ -15,7 +16,9 @@ import type { CommandComponentInteraction } from '../discord/interactions.js';
 import { replyExpiredComponent } from '../discord/errors.js';
 import { getInteractionMemberRoleIds } from '../discord/permissions.js';
 import { refreshGuildRankedRoles } from '../ranked-roles/service.js';
+import { reconcileGuildRoles } from '../role-automation/service.js';
 
+const logger = createLogger('bot/update');
 const EMBED_COLOR = EMBED_COLORS.neutral;
 const SUCCESS_COLOR = EMBED_COLORS.success;
 
@@ -94,17 +97,33 @@ export async function handleUpdateComponent(interaction: CommandComponentInterac
       permissionContext(interaction),
     );
     const result = await refreshGuildRankedRoles(interaction.guild, actor);
+    // Declarative auto roles are a best-effort follow-up; a ranked refresh that
+    // succeeded must not be reported as failed because reconciliation threw.
+    let autoRoles: { rolesAdded: number; rolesRemoved: number } | null = null;
+    try {
+      autoRoles = await reconcileGuildRoles(interaction.guild, interaction.guildId);
+    } catch (error) {
+      logger.warn('Auto role reconciliation after /update failed', {
+        guildId: interaction.guildId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    const fields = [
+      { name: 'Verified mains', value: String(result.planned), inline: true },
+      { name: 'Members updated', value: String(result.processed), inline: true },
+      { name: 'Not in server', value: String(result.membersNotFound), inline: true },
+      { name: 'Stale roles cleared', value: String(result.cleanedMembers), inline: true },
+    ];
+    if (autoRoles !== null) {
+      fields.push({
+        name: 'Auto roles reconciled',
+        value: `${autoRoles.rolesAdded} added, ${autoRoles.rolesRemoved} removed`,
+        inline: false,
+      });
+    }
     await interaction.editReply({
       embeds: [
-        new EmbedBuilder()
-          .setColor(SUCCESS_COLOR)
-          .setTitle('Ranked roles refreshed')
-          .addFields(
-            { name: 'Verified mains', value: String(result.planned), inline: true },
-            { name: 'Members updated', value: String(result.processed), inline: true },
-            { name: 'Not in server', value: String(result.membersNotFound), inline: true },
-            { name: 'Stale roles cleared', value: String(result.cleanedMembers), inline: true },
-          ),
+        new EmbedBuilder().setColor(SUCCESS_COLOR).setTitle('Ranked roles refreshed').addFields(...fields),
       ],
       allowedMentions: { parse: [] },
     });

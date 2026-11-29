@@ -30,6 +30,7 @@ import { refreshAllConfiguredClubRoles } from './club-roles/service.js';
 import { refreshAllConfiguredNicknames } from './nickname-sync/service.js';
 import {
   reconcileAllConfiguredRoles,
+  registerGuildMemberAddUnverifiedRole,
   setRoleAutomationClient,
 } from './role-automation/index.js';
 import { startVerificationAutoCheckSchedule } from './verification/auto-check.js';
@@ -384,6 +385,9 @@ const client = new Client({
 });
 
 registerDiscordAuthorizationEvents(client, config.guildId);
+// Uses the existing GuildMembers intent; the handler is best-effort and never
+// blocks the Gateway dispatcher.
+registerGuildMemberAddUnverifiedRole(client);
 
 client.on('interactionCreate', (interaction: Interaction) => {
   handleInteraction(interaction).catch((error: unknown) => {

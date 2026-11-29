@@ -190,6 +190,19 @@ export function buildSettingsViewEmbed(
         inline: INLINE,
       },
       {
+        name: 'Unverified role',
+        value: settings.unverifiedRoleId === null ? 'Not configured' : `<@&${settings.unverifiedRoleId}>`,
+        inline: INLINE,
+      },
+      {
+        name: 'Verification log channel',
+        value:
+          settings.verificationLogChannelId === null
+            ? 'Not configured'
+            : `<#${settings.verificationLogChannelId}>`,
+        inline: INLINE,
+      },
+      {
         name: 'Overview sections',
         value: text(
           mdList(

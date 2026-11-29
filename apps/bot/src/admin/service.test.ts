@@ -558,6 +558,8 @@ describe('guild settings service', () => {
       guildId: GUILD_ID,
       announcementChannelId: null,
       verifiedRoleId: null,
+      unverifiedRoleId: null,
+      verificationLogChannelId: null,
     });
   });
 
@@ -641,6 +643,26 @@ describe('guild settings service', () => {
 
     const call = fake.calls.find((entry) => entry.operation === 'upsert');
     expect((call?.payload as any).announcement_channel_id).toBeNull();
+  });
+
+  it('rejects an unverified role that matches the verified role', async () => {
+    setHandler('guild_settings:select', () => ({
+      data: {
+        guild_id: GUILD_ID,
+        verified_role_id: '444444444444444444',
+        unverified_role_id: null,
+      },
+    }));
+
+    await expect(
+      updateGuildSettings({
+        actor: actor(),
+        guildId: GUILD_ID,
+        field: 'unverifiedRoleId',
+        value: '444444444444444444',
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_role' });
+    expect(fake.calls.some((call) => call.operation === 'upsert')).toBe(false);
   });
 
   it('returns all default overview fields and null report overrides for a new guild', async () => {

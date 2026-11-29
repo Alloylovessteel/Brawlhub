@@ -61,6 +61,7 @@ function settings(overrides: Partial<GuildSettingsView> = {}): GuildSettingsView
     guildId: GUILD_ID,
     announcementChannelId: ANNOUNCEMENT_ID,
     verifiedRoleId: null,
+    unverifiedRoleId: null,
     overviewChannelId: null,
     overviewMessageId: null,
     overviewFields: [],
@@ -70,6 +71,7 @@ function settings(overrides: Partial<GuildSettingsView> = {}): GuildSettingsView
     rankedRoleIds: {},
     verificationChannelId: VERIFICATION_ID,
     verificationMessageId: null,
+    verificationLogChannelId: null,
     updatedAt: null,
     ...overrides,
   };
@@ -242,6 +244,25 @@ describe('operator posting', () => {
     expect(mocks.post.mock.calls[0]?.[0]).toBe(`channels/${VERIFICATION_ID}/messages`);
   });
 
+  it('prefers the verification log channel for verification notices', async () => {
+    const loadSettings = vi.fn(async () =>
+      settings({ verificationLogChannelId: '444444444444444444' }),
+    );
+
+    await notifyVerificationCompleted(
+      {
+        guildId: GUILD_ID,
+        playerName: 'Alpha',
+        playerTag: '2ABC',
+        discordUserId: '333333333333333333',
+        method: 'staff-linked',
+      },
+      { loadSettings },
+    );
+
+    expect(mocks.post.mock.calls[0]?.[0]).toBe('channels/444444444444444444/messages');
+  });
+
   it('posts verification failures to the verification channel with mentions disabled', async () => {
     const loadSettings = vi.fn(async () => settings({ announcementChannelId: null }));
     const messageId = await notifyVerificationFailed(
@@ -311,7 +332,11 @@ describe('operator posting', () => {
 
   it('does not post when the guild has no configured channel', async () => {
     const loadSettings = vi.fn(async () =>
-      settings({ announcementChannelId: null, verificationChannelId: null }),
+      settings({
+        announcementChannelId: null,
+        verificationChannelId: null,
+        verificationLogChannelId: null,
+      }),
     );
 
     await notifySyncResult(result(), { loadSettings });

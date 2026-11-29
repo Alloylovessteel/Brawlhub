@@ -77,22 +77,29 @@ export async function handleVerifySettings(interaction: ChatInputCommandInteract
 
   try {
     const settings = await loadGuildSettings(interaction.guildId ?? '');
-    const role = settings.verifiedRoleId === null
-      ? 'Not configured'
-      : `<@&${settings.verifiedRoleId}>`;
+    const role =
+      settings.verifiedRoleId === null ? 'Not configured' : `<@&${settings.verifiedRoleId}>`;
+    const unverifiedRole =
+      settings.unverifiedRoleId === null ? 'Not configured' : `<@&${settings.unverifiedRoleId}>`;
+    const verificationLogChannel =
+      settings.verificationLogChannelId === null
+        ? 'Not configured'
+        : `<#${settings.verificationLogChannelId}>`;
     const embed = new EmbedBuilder()
       .setColor(EMBED_COLOR)
       .setTitle('Verification settings')
       .addFields(
         { name: 'Server', value: mdCode(interaction.guildId ?? 'none'), inline: true },
         { name: 'Verified role', value: role, inline: true },
+        { name: 'Unverified role', value: unverifiedRole, inline: true },
+        { name: 'Verification log channel', value: verificationLogChannel, inline: true },
         {
           name: 'Method',
           value: 'Random default-brawler icon challenge with automatic official Brawl Stars API checks (30 minute TTL).',
         },
         {
           name: 'Change settings',
-          value: `${mdCode('/verify set-verified-role role:ROLE')} or ${mdCode('/settings setup')}.`,
+          value: `${mdCode('/verify set-verified-role role:ROLE')}, ${mdCode('/verify set-unverified-role role:ROLE')}, ${mdCode('/verify set-verification-log-channel channel:CHANNEL')}, or ${mdCode('/settings setup')}.`,
         },
       );
     await interaction.editReply({ embeds: [embed], allowedMentions: { parse: [] } });

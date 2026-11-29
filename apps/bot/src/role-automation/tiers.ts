@@ -9,6 +9,7 @@
 
 export const ROLE_KINDS = [
   { kind: 'verify', label: 'Verify' },
+  { kind: 'unverified', label: 'Unverified' },
   { kind: 'trophy', label: 'Trophy' },
   { kind: 'solo_win', label: 'Solo Win' },
   { kind: 'duo_win', label: 'Duo Win' },
@@ -30,6 +31,7 @@ export function isRoleKind(value: unknown): value is RoleKind {
 
 export const ROLE_KIND_LABELS: Readonly<Record<RoleKind, string>> = {
   verify: 'Verify',
+  unverified: 'Unverified',
   trophy: 'Trophy',
   solo_win: 'Solo Win',
   duo_win: 'Duo Win',
@@ -47,6 +49,7 @@ export const ROLE_KIND_LABELS: Readonly<Record<RoleKind, string>> = {
  */
 export const DEFAULT_TIER_KEYS: Readonly<Record<RoleKind, readonly string[]>> = {
   verify: ['verified'],
+  unverified: ['unverified'],
   trophy: ['5000', '10000', '20000', '30000', '50000'],
   solo_win: ['100', '500', '1000', '5000'],
   duo_win: ['100', '500', '1000', '5000'],
@@ -101,6 +104,7 @@ const CLUB_COLORS: Readonly<Record<ClubRank, number>> = {
 
 const KIND_COLORS: Readonly<Record<RoleKind, number>> = {
   verify: 0x57f287,
+  unverified: 0x95a5a6,
   trophy: 0xffd700,
   solo_win: 0x5865f2,
   duo_win: 0xeb459e,
@@ -186,6 +190,15 @@ export function computeDesiredTierKeys(
     return source.verified === true && configuredTierKeys.includes('verified') ? ['verified'] : [];
   }
 
+  // Unverified is the inverse of the verified main-link state. It is only used
+  // for members without a verified main; reconciliation removes it as soon as
+  // one exists. Nothing about game activity is inferred here.
+  if (kind === 'unverified') {
+    return source.verified !== true && configuredTierKeys.includes('unverified')
+      ? ['unverified']
+      : [];
+  }
+
   if (kind === 'ranked') {
     const tier = parseRankedTierKey(source.rankedRankName);
     if (tier === null) return [];
@@ -266,6 +279,8 @@ export function defaultRoleName(kind: RoleKind, tierKey: string): string {
   switch (kind) {
     case 'verify':
       return 'BrawlHub Verified';
+    case 'unverified':
+      return 'BrawlHub Unverified';
     case 'ranked':
       return `FN ${titleCase(tierKey)}`;
     case 'club':
@@ -291,6 +306,7 @@ export function defaultRoleName(kind: RoleKind, tierKey: string): string {
 export function candidateRoleNames(kind: RoleKind, tierKey: string): readonly string[] {
   const name = defaultRoleName(kind, tierKey);
   if (kind === 'verify') return [name, 'Verified'];
+  if (kind === 'unverified') return [name, 'Unverified'];
   if (kind === 'ranked') return [name, `FN ${tierKey}`];
   if (kind === 'club') return [name, `Club ${titleCase(tierKey)}`];
   return [name];

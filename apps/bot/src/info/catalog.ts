@@ -100,10 +100,10 @@ export const HELP_CATEGORIES: readonly HelpCategory[] = [
       {
         name: 'verify',
         usage:
-          '/verify tag tag:<tag> | /verify check | /verify cancel | /verify status | /verify info | /verify settings | /verify list',
+          '/verify tag tag:<tag> | /verify check | /verify cancel | /verify status | /verify info | /verify settings | /verify list | /verify set-verified-role | /verify set-unverified-role | /verify set-verification-log-channel',
         description:
-          'Verify ownership of a Brawl Stars account with automatic icon checks and manage verified links, identity data and the verified-member role. `/verify check` remains an immediate fallback.',
-        permission: 'members:verify for staff actions and clubs:write for the verified role',
+          'Verify ownership of a Brawl Stars account with automatic icon checks and manage verified links, identity data, verified/unverified roles and the verification log channel. `/verify check` remains an immediate fallback.',
+        permission: 'members:verify for staff actions and clubs:write for verification roles/log channel',
       },
       {
         name: 'tag-set',
@@ -114,11 +114,11 @@ export const HELP_CATEGORIES: readonly HelpCategory[] = [
       {
         name: 'fn',
         usage:
-          '/fn list | /fn set tier:DIAMOND role:@ROLE | /fn me | /fn nickname view | /fn nickname set prefix:[TAG] | /fn nickname clear | /fn nickname enable | /fn nickname disable | /fn nickname me',
+          '/fn list | /fn set tier:DIAMOND role:@ROLE | /fn me | /fn nickname view | /fn nickname set prefix:[TAG] | /fn nickname clear | /fn nickname enable | /fn nickname disable | /fn nickname me | /fn rules view|set|clear|enable|disable|refresh|me',
         description:
-          'View ranked roles, map an official tier to a Discord role, refresh your own role, and configure automatic verified-player nicknames with a custom club-tag prefix.',
+          'View ranked roles, map an official tier to a Discord role, configure all official-stat auto roles in one rules editor, refresh your own roles, and configure automatic verified-player nicknames with a custom club-tag prefix.',
         permission:
-          'clubs:write for /fn set and /fn nickname set, clear, enable and disable',
+          'clubs:write for /fn set, /fn rules set|clear|enable|disable|refresh and /fn nickname set, clear, enable and disable',
       },
     ],
   },
@@ -144,9 +144,10 @@ export const HELP_CATEGORIES: readonly HelpCategory[] = [
       },
       {
         name: 'settings',
-        usage: '/settings view | /settings set-report-channel | /settings setup',
+        usage:
+          '/settings view | /settings set-report-channel | /settings set-unverified-role | /settings set-verification-log-channel | /settings setup',
         description:
-          'View or change guild settings, including per-report daily/weekly/monthly channels.',
+          'View or change guild settings, including verified/unverified roles, verification logging, and per-report daily/weekly/monthly channels.',
         permission: 'clubs:write',
       },
       {
@@ -166,14 +167,14 @@ export const HELP_CATEGORIES: readonly HelpCategory[] = [
         name: 'auto',
         usage: '/auto setup',
         description:
-          'Create or reuse ranked roles and post the verification guide without creating channels.',
+          'Preview, create or reuse verification channels and managed roles, then post the verification guide after confirmation.',
         permission: 'clubs:write',
       },
       {
         name: 'update',
         usage: '/update',
         description:
-          'Refresh ranked roles for verified main accounts in this server from stored official data.',
+          'Refresh ranked and declarative auto roles for verified main accounts in this server from stored official data.',
         permission: 'clubs:write',
       },
       {

@@ -98,10 +98,11 @@ async function resolveChannelId(
     const settings = await loadSettings(parsedGuildId);
     const announcement = discordUserId(settings.announcementChannelId);
     const verification = discordUserId(settings.verificationChannelId);
+    const verificationLog = discordUserId(settings.verificationLogChannelId);
     const channelId =
       purpose === 'verification'
-        ? verification ?? announcement
-        : announcement ?? verification;
+        ? verificationLog ?? verification ?? announcement
+        : announcement ?? verification ?? verificationLog;
     return channelId;
   } catch (error) {
     logger.warn('Could not load guild settings for operator notice', {

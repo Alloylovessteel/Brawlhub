@@ -1,4 +1,5 @@
 import {
+  ChannelType,
   MessageFlags,
   SlashCommandBuilder,
   SlashCommandSubcommandBuilder,
@@ -127,6 +128,35 @@ export const verifyAnchorData = verifyBuilder
   .addSubcommand(() =>
     bare('clear-verified-role', 'Clear the guild verified-member role'),
   )
+  .addSubcommand((subcommand) =>
+    subcommand
+      .setName('set-unverified-role')
+      .setDescription('Set the guild unverified-member role')
+      .addRoleOption((option) =>
+        option
+          .setName('role')
+          .setDescription('Role assigned to unverified BrawlHub members')
+          .setRequired(true),
+      ),
+  )
+  .addSubcommand(() =>
+    bare('clear-unverified-role', 'Clear the guild unverified-member role'),
+  )
+  .addSubcommand((subcommand) =>
+    subcommand
+      .setName('set-verification-log-channel')
+      .setDescription('Set the channel for verification log notices')
+      .addChannelOption((option) =>
+        option
+          .setName('channel')
+          .setDescription('Text channel used for verification notices')
+          .addChannelTypes(ChannelType.GuildText)
+          .setRequired(true),
+      ),
+  )
+  .addSubcommand(() =>
+    bare('clear-verification-log-channel', 'Clear the verification log channel'),
+  )
   .addSubcommandGroup((group) => {
     group.setName('accounts').setDescription('Manage your linked Brawl Stars accounts');
     group.addSubcommand(() => subcommandFromSource(accountsCommandData, 'list', 'list', 'List your linked accounts'));
@@ -206,6 +236,26 @@ export async function handleVerifyAnchor(interaction: ChatInputCommandInteractio
     case 'clear-verified-role':
       await handleSettings(
         asLegacyChatInput(interaction, { group: null, subcommand: 'clear-verified-role' }),
+      );
+      return;
+    case 'set-unverified-role':
+      await handleSettings(
+        asLegacyChatInput(interaction, { group: null, subcommand: 'set-unverified-role' }),
+      );
+      return;
+    case 'clear-unverified-role':
+      await handleSettings(
+        asLegacyChatInput(interaction, { group: null, subcommand: 'clear-unverified-role' }),
+      );
+      return;
+    case 'set-verification-log-channel':
+      await handleSettings(
+        asLegacyChatInput(interaction, { group: null, subcommand: 'set-verification-log-channel' }),
+      );
+      return;
+    case 'clear-verification-log-channel':
+      await handleSettings(
+        asLegacyChatInput(interaction, { group: null, subcommand: 'clear-verification-log-channel' }),
       );
       return;
     default:

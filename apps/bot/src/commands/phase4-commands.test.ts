@@ -1,19 +1,52 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ButtonInteraction } from 'discord.js';
 
-const mocks = vi.hoisted(() => {
+const { mocks, roleAutomationMock } = vi.hoisted(() => {
   class MockAdminServiceError extends Error {
     readonly code = 'forbidden';
   }
+  const reconcileGuildRoles = vi.fn();
+  const reconcileGuildRolesForPlayer = vi.fn();
   return {
-    AdminServiceError: MockAdminServiceError,
-    requireGlobalPermission: vi.fn(),
-    loadGuildRankedRoleState: vi.fn(),
-    saveGuildRankedRoleMapping: vi.fn(),
-    refreshMemberRankedRole: vi.fn(),
-    refreshGuildRankedRoles: vi.fn(),
-    setupGuildAutomation: vi.fn(),
-    buildVerificationMessage: vi.fn(),
+    mocks: {
+      AdminServiceError: MockAdminServiceError,
+      requireGlobalPermission: vi.fn(),
+      loadGuildRankedRoleState: vi.fn(),
+      saveGuildRankedRoleMapping: vi.fn(),
+      refreshMemberRankedRole: vi.fn(),
+      refreshGuildRankedRoles: vi.fn(),
+      setupGuildAutomation: vi.fn(),
+      buildVerificationMessage: vi.fn(),
+      reconcileGuildRoles,
+      reconcileGuildRolesForPlayer,
+    },
+    roleAutomationMock: {
+      DEFAULT_TIER_KEYS: {
+        verify: ['verified'],
+        unverified: ['unverified'],
+        trophy: ['5000'],
+        solo_win: ['100'],
+        duo_win: ['100'],
+        vs_win: ['100'],
+        brawler: ['10'],
+        level: ['25'],
+        ranked: ['BRONZE'],
+        club: ['senior'],
+        fame: ['1000'],
+      },
+      ROLE_KINDS: [{ kind: 'unverified', label: 'Unverified' }],
+      ROLE_KIND_LABELS: { unverified: 'Unverified' },
+      isRoleKind: (value: unknown) => typeof value === 'string' && value === 'unverified',
+      listAutoRoleRules: vi.fn(async () => []),
+      getAutoRoleRule: vi.fn(async () => null),
+      saveAutoRoleRule: vi.fn(),
+      clearAutoRoleRule: vi.fn(),
+      setAutoRoleRuleEnabled: vi.fn(),
+      reconcileGuildRoles,
+      reconcileGuildRolesForPlayer,
+      ensureUnverifiedRole: vi.fn(),
+      setupGuildAutoRoles: vi.fn(),
+    },
   };
 });
 
@@ -31,6 +64,14 @@ vi.mock('../ranked-roles/service', () => ({
   setupGuildAutomation: mocks.setupGuildAutomation,
   buildVerificationMessage: mocks.buildVerificationMessage,
 }));
+
+vi.mock('../role-automation/service', () => ({
+  reconcileGuildRoles: mocks.reconcileGuildRoles,
+  ensureUnverifiedRole: roleAutomationMock.ensureUnverifiedRole,
+  setupGuildAutoRoles: roleAutomationMock.setupGuildAutoRoles,
+}));
+
+vi.mock('../role-automation/index.js', () => roleAutomationMock);
 
 import { handleAutoComponent } from './auto.js';
 import { handleFnComponent } from './fn.js';
@@ -71,6 +112,8 @@ beforeEach(() => {
     mocks.refreshGuildRankedRoles,
     mocks.setupGuildAutomation,
     mocks.buildVerificationMessage,
+    mocks.reconcileGuildRoles,
+    mocks.reconcileGuildRolesForPlayer,
   ]) {
     mock.mockReset();
   }
@@ -91,6 +134,23 @@ beforeEach(() => {
     mapping: {},
     verificationChannelId: null,
     verificationMessageId: null,
+  });
+  mocks.reconcileGuildRoles.mockResolvedValue({
+    guildId: GUILD_ID,
+    runId: 'run-1',
+    configuredRoles: 1,
+    managedRoles: 1,
+    usersProcessed: 1,
+    rolesAdded: 1,
+    rolesRemoved: 1,
+    rolesUnchanged: 0,
+    errorCount: 0,
+    membersNotFound: 0,
+  });
+  mocks.reconcileGuildRolesForPlayer.mockResolvedValue({
+    kind: 'ok',
+    rolesAdded: 0,
+    rolesRemoved: 0,
   });
   mocks.buildVerificationMessage.mockReturnValue({ embeds: [], components: [], allowedMentions: { parse: [] } });
 });
@@ -117,11 +177,18 @@ describe('Phase 4 component guild isolation', () => {
     expect(mocks.refreshGuildRankedRoles).not.toHaveBeenCalled();
   });
 
-  it('runs a confirmed refresh only in the matching guild', async () => {
+  it('runs a confirmed refresh only in the matching guild and reconciles auto roles', async () => {
     const interaction = button(`update:run:${GUILD_ID}`, GUILD_ID);
     await handleUpdateComponent(interaction);
     expect(mocks.requireGlobalPermission).toHaveBeenCalledOnce();
     expect(mocks.refreshGuildRankedRoles).toHaveBeenCalledOnce();
-    expect(interaction.calls.editReply).toHaveBeenCalledOnce();
+    expect(mocks.reconcileGuildRoles).toHaveBeenCalledOnce();
+    const editReply = interaction.calls.editReply as ReturnType<typeof vi.fn>;
+    const reply = editReply.mock.calls[0]?.[0] as {
+      embeds: readonly { data: { fields?: readonly { name: string }[] } }[];
+    };
+    expect(reply.embeds[0]?.data.fields?.map((field) => field.name)).toContain(
+      'Auto roles reconciled',
+    );
   });
 });

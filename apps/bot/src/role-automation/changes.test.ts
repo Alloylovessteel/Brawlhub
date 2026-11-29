@@ -54,6 +54,21 @@ describe('ledger-only role changes', () => {
     });
   });
 
+  it('removes a held unverified role from a now-verified member', () => {
+    const ledgerWithUnverified = [...LEDGER, 'role-unverified'];
+    expect(
+      planLedgerRoleChanges({
+        desiredRoleIds: ['role-verify'],
+        heldRoleIds: ['role-unverified', 'role-verify'],
+        managedRoleIds: ledgerWithUnverified,
+      }),
+    ).toEqual({
+      addRoleIds: [],
+      removeRoleIds: ['role-unverified'],
+      unchangedRoleIds: ['role-verify'],
+    });
+  });
+
   it('adds nothing when every desired ledger role is already held', () => {
     expect(
       planLedgerRoleChanges({

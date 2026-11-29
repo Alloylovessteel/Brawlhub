@@ -68,7 +68,9 @@ type SetupStep =
   | { kind: 'role_add_pick_brawlhub'; discordRoleId: string }
   | { kind: 'role_remove_pick' }
   | { kind: 'announcement_channel' }
-  | { kind: 'verified_role' };
+  | { kind: 'verified_role' }
+  | { kind: 'unverified_role' }
+  | { kind: 'verification_log_channel' };
 
 interface SetupSession {
   readonly userId: string;
@@ -183,6 +185,39 @@ export const settingsCommandData = new SlashCommandBuilder()
   )
   .addSubcommand((subcommand) =>
     subcommand
+      .setName('set-unverified-role')
+      .setDescription('Set the guild unverified-member role')
+      .addRoleOption((option) =>
+        option
+          .setName('role')
+          .setDescription('Role assigned to unverified BrawlHub members')
+          .setRequired(true),
+      ),
+  )
+  .addSubcommand((subcommand) =>
+    subcommand
+      .setName('clear-unverified-role')
+      .setDescription('Clear the guild unverified-member role'),
+  )
+  .addSubcommand((subcommand) =>
+    subcommand
+      .setName('set-verification-log-channel')
+      .setDescription('Set the channel for verification log notices')
+      .addChannelOption((option) =>
+        option
+          .setName('channel')
+          .setDescription('Text channel used for verification notices')
+          .addChannelTypes(ChannelType.GuildText)
+          .setRequired(true),
+      ),
+  )
+  .addSubcommand((subcommand) =>
+    subcommand
+      .setName('clear-verification-log-channel')
+      .setDescription('Clear the verification log channel'),
+  )
+  .addSubcommand((subcommand) =>
+    subcommand
       .setName('set-report-channel')
       .setDescription('Set a channel for one of the scheduled club reports')
       .addStringOption((option) =>
@@ -224,10 +259,12 @@ export const settingsCommandData = new SlashCommandBuilder()
 const FIELD_LABELS: Readonly<Record<GuildSettingsField, string>> = {
   announcementChannelId: 'Announcement channel',
   verifiedRoleId: 'Verified role',
+  unverifiedRoleId: 'Unverified role',
   overviewChannelId: 'Overview channel',
   reportDailyChannelId: 'Daily report channel',
   reportWeeklyChannelId: 'Weekly report channel',
   reportMonthlyChannelId: 'Monthly report channel',
+  verificationLogChannelId: 'Verification log channel',
 };
 
 const REPORT_TYPE_FIELDS: Readonly<Record<string, GuildSettingsField>> = {
@@ -256,11 +293,14 @@ function currentValue(
   field: GuildSettingsField,
 ): string | null {
   if (field === 'announcementChannelId') return settings.announcementChannelId;
+  if (field === 'verifiedRoleId') return settings.verifiedRoleId;
+  if (field === 'unverifiedRoleId') return settings.unverifiedRoleId;
   if (field === 'overviewChannelId') return settings.overviewChannelId;
   if (field === 'reportDailyChannelId') return settings.reportDailyChannelId;
   if (field === 'reportWeeklyChannelId') return settings.reportWeeklyChannelId;
   if (field === 'reportMonthlyChannelId') return settings.reportMonthlyChannelId;
-  return settings.verifiedRoleId;
+  if (field === 'verificationLogChannelId') return settings.verificationLogChannelId;
+  return null;
 }
 
 function displayValue(field: GuildSettingsField, value: string | null): string {
@@ -270,11 +310,12 @@ function displayValue(field: GuildSettingsField, value: string | null): string {
   if (
     field === 'announcementChannelId' ||
     field === 'overviewChannelId' ||
+    field === 'verificationLogChannelId' ||
     field.startsWith('report')
   ) {
     return `<#${value}>`;
   }
-  if (field === 'verifiedRoleId') return `<@&${value}>`;
+  if (field === 'verifiedRoleId' || field === 'unverifiedRoleId') return `<@&${value}>`;
   return `\`${value}\``;
 }
 
@@ -337,6 +378,8 @@ async function buildSetupRoot(nonce: string, guildId: string) {
       { label: 'Manage role mappings', value: 'role_mappings', description: 'Map Discord roles to BrawlHub roles' },
       { label: 'Set/clear announcement channel', value: 'announcement_channel', description: 'Sync/notification channel' },
       { label: 'Set/clear verified role', value: 'verified_role', description: 'Role for verified members' },
+      { label: 'Set/clear unverified role', value: 'unverified_role', description: 'Role for unverified members' },
+      { label: 'Set/clear verification log channel', value: 'verification_log_channel', description: 'Channel for verification notices' },
       { label: 'Close', value: 'close', description: 'Close this setup menu' },
     );
 
@@ -388,12 +431,21 @@ function buildChannelPickView(nonce: string, title: string, description: string,
   };
 }
 
-function buildVerifiedRolePickView(nonce: string, settings: Awaited<ReturnType<typeof loadGuildSettings>>) {
+function buildRolePickView(
+  nonce: string,
+  options: {
+    title: string;
+    description: string;
+    selectAction: string;
+    clearAction: string;
+    placeholder: string;
+  },
+) {
   const select = new RoleSelectMenuBuilder()
-    .setCustomId(setupCustomId(nonce, 'verified_role_select'))
-    .setPlaceholder('Select the verified-member role…');
+    .setCustomId(setupCustomId(nonce, options.selectAction))
+    .setPlaceholder(options.placeholder);
   const clear = new ButtonBuilder()
-    .setCustomId(setupCustomId(nonce, 'verified_role_clear'))
+    .setCustomId(setupCustomId(nonce, options.clearAction))
     .setLabel('Clear')
     .setStyle(ButtonStyle.Danger);
   const back = new ButtonBuilder()
@@ -402,17 +454,7 @@ function buildVerifiedRolePickView(nonce: string, settings: Awaited<ReturnType<t
     .setStyle(ButtonStyle.Secondary);
   return {
     embeds: [
-      new EmbedBuilder()
-        .setColor(EMBED_COLORS.neutral)
-        .setTitle('Verified role')
-        .setDescription(
-          mdParagraphs(
-            mdLabelLines([
-              `Current: ${settings.verifiedRoleId ? `<@&${settings.verifiedRoleId}>` : 'Not configured'}.`,
-            ]),
-            'Choose a Discord role to assign to verified BrawlHub members, or clear it.',
-          ),
-        ),
+      new EmbedBuilder().setColor(EMBED_COLORS.neutral).setTitle(options.title).setDescription(options.description),
     ],
     components: [
       new ActionRowBuilder<RoleSelectMenuBuilder>().addComponents(select),
@@ -420,6 +462,36 @@ function buildVerifiedRolePickView(nonce: string, settings: Awaited<ReturnType<t
     ],
     allowedMentions: { parse: [] as const },
   };
+}
+
+function buildVerifiedRolePickView(nonce: string, settings: Awaited<ReturnType<typeof loadGuildSettings>>) {
+  return buildRolePickView(nonce, {
+    title: 'Verified role',
+    description: mdParagraphs(
+      mdLabelLines([
+        `Current: ${settings.verifiedRoleId ? `<@&${settings.verifiedRoleId}>` : 'Not configured'}.`,
+      ]),
+      'Choose a Discord role to assign to verified BrawlHub members, or clear it.',
+    ),
+    selectAction: 'verified_role_select',
+    clearAction: 'verified_role_clear',
+    placeholder: 'Select the verified-member role…',
+  });
+}
+
+function buildUnverifiedRolePickView(nonce: string, settings: Awaited<ReturnType<typeof loadGuildSettings>>) {
+  return buildRolePickView(nonce, {
+    title: 'Unverified role',
+    description: mdParagraphs(
+      mdLabelLines([
+        `Current: ${settings.unverifiedRoleId ? `<@&${settings.unverifiedRoleId}>` : 'Not configured'}.`,
+      ]),
+      'Choose a Discord role to assign to unverified BrawlHub members, or clear it.',
+    ),
+    selectAction: 'unverified_role_select',
+    clearAction: 'unverified_role_clear',
+    placeholder: 'Select the unverified-member role…',
+  });
 }
 
 async function startChange(
@@ -555,6 +627,22 @@ export async function handleSettings(interaction: ChatInputCommandInteraction): 
     }
     if (subcommand === 'clear-verified-role') {
       await startChange(interaction, 'verifiedRoleId', null);
+      return;
+    }
+    if (subcommand === 'set-unverified-role') {
+      await startChange(interaction, 'unverifiedRoleId', interaction.options.getRole('role', true).id);
+      return;
+    }
+    if (subcommand === 'clear-unverified-role') {
+      await startChange(interaction, 'unverifiedRoleId', null);
+      return;
+    }
+    if (subcommand === 'set-verification-log-channel') {
+      await startChange(interaction, 'verificationLogChannelId', interaction.options.getChannel('channel', true).id);
+      return;
+    }
+    if (subcommand === 'clear-verification-log-channel') {
+      await startChange(interaction, 'verificationLogChannelId', null);
       return;
     }
     if (subcommand === 'set-report-channel') {
@@ -722,6 +810,31 @@ async function handleSetupInteraction(interaction: CommandComponentInteraction):
       await interaction.editReply(buildVerifiedRolePickView(parsed.nonce, settings));
       return true;
     }
+    if (choice === 'unverified_role') {
+      session.step = { kind: 'unverified_role' };
+      const settings = await loadGuildSettings(guildId);
+      await interaction.editReply(buildUnverifiedRolePickView(parsed.nonce, settings));
+      return true;
+    }
+    if (choice === 'verification_log_channel') {
+      session.step = { kind: 'verification_log_channel' };
+      const settings = await loadGuildSettings(guildId);
+      await interaction.editReply(
+        buildChannelPickView(
+          parsed.nonce,
+          'Verification log channel',
+          mdParagraphs(
+            mdLabelLines([
+              `Current: ${settings.verificationLogChannelId ? `<#${settings.verificationLogChannelId}>` : 'Not configured'}.`,
+            ]),
+            'Select a text channel for verification notices, or clear it.',
+          ),
+          'verification_log_select',
+          'verification_log_clear',
+        ),
+      );
+      return true;
+    }
   }
 
   if (action === 'roles_action' && interaction.isStringSelectMenu()) {
@@ -855,6 +968,36 @@ async function handleSetupInteraction(interaction: CommandComponentInteraction):
     const updated = await updateGuildSettings({ actor, guildId, field: 'verifiedRoleId', value: null });
     const back = new ButtonBuilder().setCustomId(setupCustomId(parsed.nonce, 'back')).setLabel('Back to setup').setStyle(ButtonStyle.Secondary);
     await interaction.editReply({ embeds: [buildSettingsUpdatedEmbed(updated, ['verifiedRoleId'])], components: [new ActionRowBuilder<ButtonBuilder>().addComponents(back)], allowedMentions: { parse: [] } });
+    return true;
+  }
+
+  if (action === 'unverified_role_select' && interaction.isRoleSelectMenu()) {
+    const roleId = interaction.values[0];
+    if (!roleId) return true;
+    const updated = await updateGuildSettings({ actor, guildId, field: 'unverifiedRoleId', value: roleId });
+    const back = new ButtonBuilder().setCustomId(setupCustomId(parsed.nonce, 'back')).setLabel('Back to setup').setStyle(ButtonStyle.Secondary);
+    await interaction.editReply({ embeds: [buildSettingsUpdatedEmbed(updated, ['unverifiedRoleId'])], components: [new ActionRowBuilder<ButtonBuilder>().addComponents(back)], allowedMentions: { parse: [] } });
+    return true;
+  }
+  if (action === 'unverified_role_clear' && interaction.isButton()) {
+    const updated = await updateGuildSettings({ actor, guildId, field: 'unverifiedRoleId', value: null });
+    const back = new ButtonBuilder().setCustomId(setupCustomId(parsed.nonce, 'back')).setLabel('Back to setup').setStyle(ButtonStyle.Secondary);
+    await interaction.editReply({ embeds: [buildSettingsUpdatedEmbed(updated, ['unverifiedRoleId'])], components: [new ActionRowBuilder<ButtonBuilder>().addComponents(back)], allowedMentions: { parse: [] } });
+    return true;
+  }
+
+  if (action === 'verification_log_select' && interaction.isChannelSelectMenu()) {
+    const channelId = interaction.values[0];
+    if (!channelId) return true;
+    const updated = await updateGuildSettings({ actor, guildId, field: 'verificationLogChannelId', value: channelId });
+    const back = new ButtonBuilder().setCustomId(setupCustomId(parsed.nonce, 'back')).setLabel('Back to setup').setStyle(ButtonStyle.Secondary);
+    await interaction.editReply({ embeds: [buildSettingsUpdatedEmbed(updated, ['verificationLogChannelId'])], components: [new ActionRowBuilder<ButtonBuilder>().addComponents(back)], allowedMentions: { parse: [] } });
+    return true;
+  }
+  if (action === 'verification_log_clear' && interaction.isButton()) {
+    const updated = await updateGuildSettings({ actor, guildId, field: 'verificationLogChannelId', value: null });
+    const back = new ButtonBuilder().setCustomId(setupCustomId(parsed.nonce, 'back')).setLabel('Back to setup').setStyle(ButtonStyle.Secondary);
+    await interaction.editReply({ embeds: [buildSettingsUpdatedEmbed(updated, ['verificationLogChannelId'])], components: [new ActionRowBuilder<ButtonBuilder>().addComponents(back)], allowedMentions: { parse: [] } });
     return true;
   }
 

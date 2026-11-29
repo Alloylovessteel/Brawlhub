@@ -76,4 +76,16 @@ describe('/verify routing', () => {
     expect(mocks.handleMemberVerify).toHaveBeenCalledOnce();
     expect(mocks.handleFind).not.toHaveBeenCalled();
   });
+
+  it.each([
+    'set-unverified-role',
+    'clear-unverified-role',
+    'set-verification-log-channel',
+    'clear-verification-log-channel',
+  ] as const)('routes %s to settings handler', async (subcommand) => {
+    await handleVerifyAnchor(chat(null, subcommand));
+
+    expect(mocks.handleSettings).toHaveBeenCalledOnce();
+    expect(mocks.handleMemberVerify).not.toHaveBeenCalled();
+  });
 });

@@ -18,6 +18,7 @@ import type { CommandComponentInteraction } from '../discord/interactions.js';
 import { getInteractionMemberRoleIds } from '../discord/permissions.js';
 import { refreshGuildNicknameAfterLinkChange } from '../nickname-sync/service.js';
 import { notifyVerificationCompleted } from '../operator-notifier.js';
+import { reconcileGuildRolesForPlayer } from '../role-automation/index.js';
 import {
   linkPlayerManually,
   listGuildVerifiedLinks,
@@ -48,6 +49,35 @@ async function syncNicknameAfterLinkMutation(
       guildId: interaction.guildId,
       discordUserId,
       source,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+async function reconcileRolesAfterStaffLink(
+  interaction: ChatInputCommandInteraction,
+  discordUserId: string,
+): Promise<void> {
+  if (interaction.guildId === null) return;
+  try {
+    const result = await reconcileGuildRolesForPlayer(
+      interaction.guildId,
+      discordUserId,
+      { client: interaction.client },
+    );
+    if (result.kind === 'ok' && (result.rolesAdded > 0 || result.rolesRemoved > 0)) {
+      logger.info('Staff-link auto roles reconciled', {
+        guildId: interaction.guildId,
+        discordUserId,
+        rolesAdded: result.rolesAdded,
+        rolesRemoved: result.rolesRemoved,
+      });
+    }
+  } catch (error) {
+    // A successful staff link must not be reported as failed because of roles.
+    logger.warn('Staff-link auto role reconciliation failed', {
+      guildId: interaction.guildId,
+      discordUserId,
       error: error instanceof Error ? error.message : String(error),
     });
   }
@@ -243,6 +273,7 @@ export async function handleTag(interaction: ChatInputCommandInteraction): Promi
       discordUserId: user.id,
     });
     await syncNicknameAfterLinkMutation(interaction, user.id, 'staff-link');
+    await reconcileRolesAfterStaffLink(interaction, user.id);
   } catch (error) {
     await replyAdminError(interaction, error);
   }

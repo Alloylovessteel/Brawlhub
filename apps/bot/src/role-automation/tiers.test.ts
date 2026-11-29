@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  candidateRoleNames,
   computeDesiredTierKeys,
   countProfileBrawlers,
   DEFAULT_TIER_KEYS,
+  defaultRoleName,
   parseClubRankKey,
   parseRankedTierKey,
   ROLE_KINDS,
@@ -11,9 +13,10 @@ import {
 } from './tiers.js';
 
 describe('auto role kinds', () => {
-  it('exposes exactly the ten supported kinds with their labels', () => {
+  it('exposes the supported kinds with their labels', () => {
     expect(ROLE_KINDS.map((entry) => entry.kind)).toEqual([
       'verify',
+      'unverified',
       'trophy',
       'solo_win',
       'duo_win',
@@ -26,6 +29,7 @@ describe('auto role kinds', () => {
     ]);
     expect(ROLE_KINDS.map((entry) => entry.label)).toEqual([
       'Verify',
+      'Unverified',
       'Trophy',
       'Solo Win',
       'Duo Win',
@@ -36,7 +40,10 @@ describe('auto role kinds', () => {
       'Club',
       'Fame',
     ]);
-    expect(Object.keys(ROLE_KIND_LABELS)).toHaveLength(10);
+    expect(Object.keys(ROLE_KIND_LABELS)).toHaveLength(11);
+    // MegaPig is UI-only/unsupported: official data has no victory count to grant roles from.
+    expect(ROLE_KINDS.map((entry) => entry.kind)).not.toContain('megapig');
+    expect(DEFAULT_TIER_KEYS.unverified).toEqual(['unverified']);
     expect(DEFAULT_TIER_KEYS.ranked).toEqual([
       'BRONZE',
       'SILVER',
@@ -48,6 +55,14 @@ describe('auto role kinds', () => {
       'PRO',
     ]);
     expect(DEFAULT_TIER_KEYS.club).toEqual(['senior', 'vicePresident', 'president']);
+  });
+
+  it('uses the legacy-compatible unverified role name candidates', () => {
+    expect(defaultRoleName('unverified', 'unverified')).toBe('BrawlHub Unverified');
+    expect(candidateRoleNames('unverified', 'unverified')).toEqual([
+      'BrawlHub Unverified',
+      'Unverified',
+    ]);
   });
 });
 
@@ -101,6 +116,13 @@ describe('official-derived non-numeric tiers', () => {
     expect(computeDesiredTierKeys('verify', { verified: true })).toEqual(['verified']);
     expect(computeDesiredTierKeys('verify', { verified: false })).toEqual([]);
     expect(computeDesiredTierKeys('verify', {})).toEqual([]);
+  });
+
+  it('grants unverified only until a verified main link exists', () => {
+    expect(computeDesiredTierKeys('unverified', {})).toEqual(['unverified']);
+    expect(computeDesiredTierKeys('unverified', { verified: false })).toEqual(['unverified']);
+    expect(computeDesiredTierKeys('unverified', { verified: true })).toEqual([]);
+    expect(computeDesiredTierKeys('unverified', {}, [])).toEqual([]);
   });
 });
 

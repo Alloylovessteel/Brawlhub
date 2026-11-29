@@ -12,6 +12,7 @@ export interface GuildSettingsView {
   readonly guildId: string;
   readonly announcementChannelId: string | null;
   readonly verifiedRoleId: string | null;
+  readonly unverifiedRoleId: string | null;
   /** Channel that receives the auto-updating club overview message. */
   readonly overviewChannelId: string | null;
   /** Internal: Discord message ID of the posted overview (not user-settable). */
@@ -27,6 +28,7 @@ export interface GuildSettingsView {
   /** Phase 4: where this guild's verification message was posted. */
   readonly verificationChannelId: string | null;
   readonly verificationMessageId: string | null;
+  readonly verificationLogChannelId: string | null;
   readonly updatedAt: string | null;
 }
 
@@ -54,10 +56,12 @@ export interface GuildRoleMappingView {
 export type GuildSettingsField =
   | 'announcementChannelId'
   | 'verifiedRoleId'
+  | 'unverifiedRoleId'
   | 'overviewChannelId'
   | 'reportDailyChannelId'
   | 'reportWeeklyChannelId'
-  | 'reportMonthlyChannelId';
+  | 'reportMonthlyChannelId'
+  | 'verificationLogChannelId';
 
 export interface GuildSettingsUpdate {
   readonly actor: AdminActor;

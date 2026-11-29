@@ -140,8 +140,17 @@ function settings() {
     guildId: GUILD_ID,
     announcementChannelId: null,
     verifiedRoleId: null,
+    unverifiedRoleId: null,
     overviewChannelId: null,
     overviewMessageId: null,
+    overviewFields: [],
+    reportDailyChannelId: null,
+    reportWeeklyChannelId: null,
+    reportMonthlyChannelId: null,
+    rankedRoleIds: {},
+    verificationChannelId: null,
+    verificationMessageId: null,
+    verificationLogChannelId: null,
     updatedAt: '2026-11-18T00:00:00.000Z',
   };
 }
@@ -648,6 +657,10 @@ describe('/settings', () => {
       'clear-announcement-channel',
       'set-overview-channel',
       'clear-overview-channel',
+      'set-unverified-role',
+      'clear-unverified-role',
+      'set-verification-log-channel',
+      'clear-verification-log-channel',
       'set-report-channel',
       'clear-report-channel',
     ]);

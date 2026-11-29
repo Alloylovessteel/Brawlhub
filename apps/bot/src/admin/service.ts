@@ -391,6 +391,7 @@ interface GuildSettingsRow {
   guild_id: string;
   announcement_channel_id: string | null;
   verified_role_id: string | null;
+  unverified_role_id: string | null;
   overview_channel_id: string | null;
   overview_message_id: string | null;
   overview_fields: string[] | null;
@@ -400,6 +401,7 @@ interface GuildSettingsRow {
   ranked_role_ids: Record<string, unknown> | null;
   verification_channel_id: string | null;
   verification_message_id: string | null;
+  verification_log_channel_id: string | null;
   updated_at: string | null;
 }
 
@@ -410,7 +412,7 @@ async function readGuildSettingsRow(
   const result = await db
     .from('guild_settings')
     .select(
-      'guild_id, announcement_channel_id, verified_role_id, overview_channel_id, overview_message_id, overview_fields, report_daily_channel_id, report_weekly_channel_id, report_monthly_channel_id, ranked_role_ids, verification_channel_id, verification_message_id, updated_at',
+      'guild_id, announcement_channel_id, verified_role_id, unverified_role_id, overview_channel_id, overview_message_id, overview_fields, report_daily_channel_id, report_weekly_channel_id, report_monthly_channel_id, ranked_role_ids, verification_channel_id, verification_message_id, verification_log_channel_id, updated_at',
     )
     .eq('guild_id', guildId)
     .maybeSingle();
@@ -433,6 +435,7 @@ export async function loadGuildSettings(
     guildId: parsedGuildId.data,
     announcementChannelId: asString(row?.['announcement_channel_id']),
     verifiedRoleId: asString(row?.['verified_role_id']),
+    unverifiedRoleId: asString(row?.['unverified_role_id']),
     overviewChannelId: asString(row?.['overview_channel_id']),
     overviewMessageId: asString(row?.['overview_message_id']),
     overviewFields: normalizeOverviewFields(row?.['overview_fields']),
@@ -442,6 +445,7 @@ export async function loadGuildSettings(
     rankedRoleIds: parseRoleIdMap(row?.['ranked_role_ids']),
     verificationChannelId: asString(row?.['verification_channel_id']),
     verificationMessageId: asString(row?.['verification_message_id']),
+    verificationLogChannelId: asString(row?.['verification_log_channel_id']),
     updatedAt: asString(row?.['updated_at']),
   };
 }
@@ -449,16 +453,38 @@ export async function loadGuildSettings(
 async function validateSettingValue(
   field: GuildSettingsField,
   value: string | null,
+  current: GuildSettingsRow | null,
 ): Promise<string | null> {
   if (value === null) return null;
 
   const parsed = discordIdSchema.safeParse(value);
   if (!parsed.success) {
     throw new AdminServiceError(
-      field === 'verifiedRoleId' ? 'invalid_role' : 'invalid_channel',
+      field === 'verifiedRoleId' || field === 'unverifiedRoleId' ? 'invalid_role' : 'invalid_channel',
       'Select a valid Discord snowflake.',
     );
   }
+
+  if (field === 'unverifiedRoleId') {
+    const verifiedRoleId = asString(current?.['verified_role_id']);
+    if (verifiedRoleId !== null && verifiedRoleId === parsed.data) {
+      throw new AdminServiceError(
+        'invalid_role',
+        'Unverified role must be different from the verified role.',
+      );
+    }
+  }
+
+  if (field === 'verifiedRoleId') {
+    const unverifiedRoleId = asString(current?.['unverified_role_id']);
+    if (unverifiedRoleId !== null && unverifiedRoleId === parsed.data) {
+      throw new AdminServiceError(
+        'invalid_role',
+        'Verified role must be different from the unverified role.',
+      );
+    }
+  }
+
   return parsed.data;
 }
 
@@ -473,12 +499,13 @@ export async function updateGuildSettings(
 
   const db = dbFor(options);
   const existing = await readGuildSettingsRow(parsedGuildId.data, db);
-  const value = await validateSettingValue(input.field, input.value);
+  const value = await validateSettingValue(input.field, input.value, existing);
 
   const next: GuildSettingsRow = {
     guild_id: parsedGuildId.data,
     announcement_channel_id: asString(existing?.['announcement_channel_id']),
     verified_role_id: asString(existing?.['verified_role_id']),
+    unverified_role_id: asString(existing?.['unverified_role_id']),
     overview_channel_id: asString(existing?.['overview_channel_id']),
     overview_message_id: asString(existing?.['overview_message_id']),
     overview_fields: normalizeOverviewFields(existing?.['overview_fields']),
@@ -488,10 +515,12 @@ export async function updateGuildSettings(
     ranked_role_ids: parseRoleIdMap(existing?.['ranked_role_ids']),
     verification_channel_id: asString(existing?.['verification_channel_id']),
     verification_message_id: asString(existing?.['verification_message_id']),
+    verification_log_channel_id: asString(existing?.['verification_log_channel_id']),
     updated_at: asString(existing?.['updated_at']),
   };
   if (input.field === 'announcementChannelId') next.announcement_channel_id = value;
   if (input.field === 'verifiedRoleId') next.verified_role_id = value;
+  if (input.field === 'unverifiedRoleId') next.unverified_role_id = value;
   if (input.field === 'overviewChannelId') {
     next.overview_channel_id = value;
     // A new channel means any previous message is stale; let the poster create a fresh one.
@@ -500,12 +529,14 @@ export async function updateGuildSettings(
   if (input.field === 'reportDailyChannelId') next.report_daily_channel_id = value;
   if (input.field === 'reportWeeklyChannelId') next.report_weekly_channel_id = value;
   if (input.field === 'reportMonthlyChannelId') next.report_monthly_channel_id = value;
+  if (input.field === 'verificationLogChannelId') next.verification_log_channel_id = value;
 
   const saved = await db.from('guild_settings').upsert(
     {
       guild_id: next.guild_id,
       announcement_channel_id: next.announcement_channel_id,
       verified_role_id: next.verified_role_id,
+      unverified_role_id: next.unverified_role_id,
       overview_channel_id: next.overview_channel_id,
       overview_message_id: next.overview_message_id,
       overview_fields: next.overview_fields,
@@ -515,6 +546,7 @@ export async function updateGuildSettings(
       ranked_role_ids: next.ranked_role_ids,
       verification_channel_id: next.verification_channel_id,
       verification_message_id: next.verification_message_id,
+      verification_log_channel_id: next.verification_log_channel_id,
     },
     { onConflict: 'guild_id' },
   );
@@ -527,6 +559,9 @@ export async function updateGuildSettings(
   if ((existing?.['verified_role_id'] ?? null) !== next.verified_role_id) {
     changedFields.push('verifiedRoleId');
   }
+  if ((existing?.['unverified_role_id'] ?? null) !== next.unverified_role_id) {
+    changedFields.push('unverifiedRoleId');
+  }
   if ((existing?.['overview_channel_id'] ?? null) !== next.overview_channel_id) {
     changedFields.push('overviewChannelId');
   }
@@ -538,6 +573,9 @@ export async function updateGuildSettings(
   }
   if ((existing?.['report_monthly_channel_id'] ?? null) !== next.report_monthly_channel_id) {
     changedFields.push('reportMonthlyChannelId');
+  }
+  if ((existing?.['verification_log_channel_id'] ?? null) !== next.verification_log_channel_id) {
+    changedFields.push('verificationLogChannelId');
   }
 
   await recordAdminAudit(

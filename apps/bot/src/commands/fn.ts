@@ -22,6 +22,21 @@ import {
   syncMemberNickname,
 } from '../nickname-sync/service.js';
 import {
+  clearAutoRoleRule,
+  DEFAULT_TIER_KEYS,
+  getAutoRoleRule,
+  isRoleKind,
+  listAutoRoleRules,
+  reconcileGuildRoles,
+  reconcileGuildRolesForPlayer,
+  ROLE_KINDS,
+  ROLE_KIND_LABELS,
+  saveAutoRoleRule,
+  setAutoRoleRuleEnabled,
+  type AutoRoleConfig,
+  type RoleKind,
+} from '../role-automation/index.js';
+import {
   loadGuildRankedRoleState,
   RANKED_TIERS,
   refreshMemberRankedRole,
@@ -33,9 +48,17 @@ const logger = createLogger('bot/fn');
 const EMBED_COLOR = EMBED_COLORS.neutral;
 const SUCCESS_COLOR = EMBED_COLORS.success;
 
+/** Every supported declarative kind is editable; MegaPig is not an auto-role kind. */
+const RULE_KIND_CHOICES = ROLE_KINDS.map((entry) => ({
+  name: entry.label,
+  value: entry.kind,
+}));
+const RULE_UNSUPPORTED_NOTE =
+  'MegaPig — unsupported. Official Brawl Stars data does not expose MegaPig victories, so no rule or role is offered.';
+
 export const fnCommandData = new SlashCommandBuilder()
   .setName('fn')
-  .setDescription('View and manage BrawlHub ranked roles')
+  .setDescription('View and manage BrawlHub ranked and automatic roles')
   .addSubcommand((subcommand) =>
     subcommand.setName('list').setDescription('Show this server’s ranked role setup'),
   )
@@ -98,9 +121,105 @@ export const fnCommandData = new SlashCommandBuilder()
           .setName('me')
           .setDescription('Refresh your own nickname from your verified main account'),
       ),
+  )
+  .addSubcommandGroup((group) =>
+    group
+      .setName('rules')
+      .setDescription('View and manage declarative auto-role rules')
+      .addSubcommand((subcommand) =>
+        subcommand.setName('view').setDescription('Show every auto-role rule in this server'),
+      )
+      .addSubcommand((subcommand) =>
+        subcommand
+          .setName('set')
+          .setDescription('Set the role for one kind and tier')
+          .addStringOption((option) =>
+            option
+              .setName('kind')
+              .setDescription('Auto-role kind')
+              .setRequired(true)
+              .addChoices(...RULE_KIND_CHOICES),
+          )
+          .addStringOption((option) =>
+            option
+              .setName('tier')
+              .setDescription('Tier key from /fn rules view')
+              .setRequired(true),
+          )
+          .addRoleOption((option) =>
+            option.setName('role').setDescription('Discord role to use').setRequired(true),
+          ),
+      )
+      .addSubcommand((subcommand) =>
+        subcommand
+          .setName('clear')
+          .setDescription('Remove one auto-role rule')
+          .addStringOption((option) =>
+            option
+              .setName('kind')
+              .setDescription('Auto-role kind')
+              .setRequired(true)
+              .addChoices(...RULE_KIND_CHOICES),
+          )
+          .addStringOption((option) =>
+            option
+              .setName('tier')
+              .setDescription('Tier key from /fn rules view')
+              .setRequired(true),
+          )
+          .addRoleOption((option) =>
+            option.setName('role').setDescription('Currently configured role').setRequired(true),
+          ),
+      )
+      .addSubcommand((subcommand) =>
+        subcommand
+          .setName('enable')
+          .setDescription('Enable one auto-role rule')
+          .addStringOption((option) =>
+            option
+              .setName('kind')
+              .setDescription('Auto-role kind')
+              .setRequired(true)
+              .addChoices(...RULE_KIND_CHOICES),
+          )
+          .addStringOption((option) =>
+            option
+              .setName('tier')
+              .setDescription('Tier key from /fn rules view')
+              .setRequired(true),
+          ),
+      )
+      .addSubcommand((subcommand) =>
+        subcommand
+          .setName('disable')
+          .setDescription('Disable one auto-role rule')
+          .addStringOption((option) =>
+            option
+              .setName('kind')
+              .setDescription('Auto-role kind')
+              .setRequired(true)
+              .addChoices(...RULE_KIND_CHOICES),
+          )
+          .addStringOption((option) =>
+            option
+              .setName('tier')
+              .setDescription('Tier key from /fn rules view')
+              .setRequired(true),
+          ),
+      )
+      .addSubcommand((subcommand) =>
+        subcommand.setName('refresh').setDescription('Reconcile all auto roles in this server'),
+      )
+      .addSubcommand((subcommand) =>
+        subcommand
+          .setName('me')
+          .setDescription('Reconcile your own roles from your verified main account'),
+      ),
   );
 
-function permissionContext(interaction: ChatInputCommandInteraction) {
+function permissionContext(
+  interaction: ChatInputCommandInteraction | CommandComponentInteraction,
+) {
   return {
     guildId: interaction.guildId,
     memberPermissions: interaction.memberPermissions,
@@ -282,17 +401,216 @@ async function handleNicknameSubcommand(
   await interaction.editReply({ content: 'Use `/fn nickname view` to see the current nickname setup.' });
 }
 
+function readRuleKey(interaction: ChatInputCommandInteraction): {
+  readonly kind: RoleKind;
+  readonly tierKey: string;
+} | null {
+  const rawKind = interaction.options.getString('kind', true);
+  if (
+    !isRoleKind(rawKind) ||
+    !RULE_KIND_CHOICES.some((choice) => choice.value === rawKind)
+  ) {
+    return null;
+  }
+  const tierKey = interaction.options.getString('tier', true).trim();
+  if (!DEFAULT_TIER_KEYS[rawKind].includes(tierKey)) return null;
+  return { kind: rawKind, tierKey };
+}
+
+function ruleLabel(rule: AutoRoleConfig | undefined): string {
+  if (rule === undefined) return 'Not configured';
+  return `${roleLabel(rule.roleId)} (${rule.enabled ? 'Enabled' : 'Disabled'})`;
+}
+
+async function handleRulesView(
+  interaction: ChatInputCommandInteraction,
+  guildId: string,
+): Promise<void> {
+  const rules = await listAutoRoleRules(guildId);
+  const lines = ROLE_KINDS.flatMap(({ kind, label }) =>
+    DEFAULT_TIER_KEYS[kind].map(
+      (tierKey) =>
+        `${label} / ${tierKey}: ${ruleLabel(rules.find((rule) => rule.kind === kind && rule.tierKey === tierKey))}`,
+    ),
+  );
+  const fields: { readonly name: string; readonly value: string }[] = [];
+  for (let index = 0; index < lines.length; index += 8) {
+    fields.push({
+      name: `Rules ${index + 1}–${Math.min(index + 8, lines.length)}`,
+      value: mdLabelLines(lines.slice(index, index + 8)),
+    });
+  }
+  fields.push({ name: 'Unsupported kinds', value: RULE_UNSUPPORTED_NOTE });
+
+  await interaction.editReply({
+    embeds: [
+      new EmbedBuilder()
+        .setColor(EMBED_COLOR)
+        .setTitle('Auto-role rules')
+        .setDescription(
+          'Tier keys use stored official Brawl Stars data only. Unverified is fixed to one tier and is removed after verification.',
+        )
+        .addFields(...fields),
+    ],
+    components: [
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`fn:rules-me:${guildId}`)
+          .setLabel('Refresh my roles')
+          .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+          .setCustomId(`fn:rules-refresh:${guildId}`)
+          .setLabel('Refresh server roles')
+          .setStyle(ButtonStyle.Secondary),
+      ),
+    ],
+    allowedMentions: { parse: [] },
+  });
+}
+
+async function handleRulesSubcommand(
+  interaction: ChatInputCommandInteraction,
+  guildId: string,
+  subcommand: string,
+): Promise<void> {
+  if (subcommand === 'view') {
+    await handleRulesView(interaction, guildId);
+    return;
+  }
+
+  if (subcommand === 'me') {
+    const result = await reconcileGuildRolesForPlayer(guildId, interaction.user.id, {
+      client: interaction.client,
+    });
+    await interaction.editReply({
+      content:
+        result.kind === 'not-verified'
+          ? 'No verified main account was found for you in this server. Verify with `/verify tag` first.'
+          : result.kind === 'not-member'
+            ? 'You are not a member of this server.'
+            : result.kind === 'guild-unavailable' || result.kind === 'not-configured'
+              ? 'Auto roles are not available in this server right now.'
+              : `Auto roles refreshed: ${result.rolesAdded} added, ${result.rolesRemoved} removed.`,
+      allowedMentions: { parse: [] },
+    });
+    return;
+  }
+
+  const actor = await requireGlobalPermission(
+    interaction.user.id,
+    'clubs:write',
+    permissionContext(interaction),
+  );
+
+  if (subcommand === 'refresh') {
+    const result = await reconcileGuildRoles(interaction.guild!, guildId);
+    await interaction.editReply({
+      embeds: [
+        new EmbedBuilder()
+          .setColor(SUCCESS_COLOR)
+          .setTitle('Auto roles reconciled')
+          .addFields(
+            { name: 'Configured roles', value: String(result.configuredRoles), inline: true },
+            { name: 'Roles added', value: String(result.rolesAdded), inline: true },
+            { name: 'Roles removed', value: String(result.rolesRemoved), inline: true },
+            { name: 'Members not found', value: String(result.membersNotFound), inline: true },
+          ),
+      ],
+      allowedMentions: { parse: [] },
+    });
+    return;
+  }
+
+  const target = readRuleKey(interaction);
+  if (target === null) {
+    await interaction.editReply({
+      content: `Choose a supported kind and a tier from ${mdCode('/fn rules view')}.`,
+    });
+    return;
+  }
+
+  if (subcommand === 'set') {
+    const role = interaction.options.getRole('role', true);
+    const saved = await saveAutoRoleRule({
+      guildId,
+      kind: target.kind,
+      tierKey: target.tierKey,
+      roleId: role.id,
+      actor,
+    });
+    await interaction.editReply({
+      embeds: [
+        new EmbedBuilder()
+          .setColor(SUCCESS_COLOR)
+          .setTitle('Auto-role rule updated')
+          .addFields(
+            { name: 'Kind', value: mdCode(ROLE_KIND_LABELS[saved.kind]), inline: true },
+            { name: 'Tier', value: mdCode(saved.tierKey), inline: true },
+            { name: 'Role', value: `<@&${saved.roleId}>` },
+          ),
+      ],
+      allowedMentions: { parse: [] },
+    });
+    return;
+  }
+
+  if (subcommand === 'clear') {
+    const role = interaction.options.getRole('role', true);
+    const existing = await getAutoRoleRule(guildId, target.kind, target.tierKey);
+    if (existing !== null && existing.roleId !== role.id) {
+      await interaction.editReply({
+        content: `That rule currently uses <@&${existing.roleId}>. Run ${mdCode('/fn rules view')} and try again.`,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    await clearAutoRoleRule({ guildId, kind: target.kind, tierKey: target.tierKey, actor });
+    await interaction.editReply({
+      content: `Cleared ${mdCode(`${ROLE_KIND_LABELS[target.kind]} / ${target.tierKey}`)}. Other rules were left unchanged.`,
+      allowedMentions: { parse: [] },
+    });
+    return;
+  }
+
+  if (subcommand === 'enable' || subcommand === 'disable') {
+    const saved = await setAutoRoleRuleEnabled({
+      guildId,
+      kind: target.kind,
+      tierKey: target.tierKey,
+      enabled: subcommand === 'enable',
+      actor,
+    });
+    await interaction.editReply({
+      content:
+        saved === null
+          ? `No ${mdCode(`${ROLE_KIND_LABELS[target.kind]} / ${target.tierKey}`)} rule is configured yet.`
+          : `${mdCode(`${ROLE_KIND_LABELS[target.kind]} / ${target.tierKey}`)} is now ${saved.enabled ? 'enabled' : 'disabled'}.`,
+      allowedMentions: { parse: [] },
+    });
+    return;
+  }
+
+  await interaction.editReply({ content: 'Use `/fn rules view` to see the current rules.' });
+}
+
 export async function handleFn(interaction: ChatInputCommandInteraction): Promise<void> {
   const guildId = await requireGuild(interaction);
   if (guildId === null) return;
   const group = interaction.options.getSubcommandGroup(false);
   const subcommand = interaction.options.getSubcommand();
-  const isPublic = subcommand === 'list' || (group === 'nickname' && subcommand === 'view');
+  const isPublic =
+    subcommand === 'list' ||
+    (group === 'nickname' && subcommand === 'view') ||
+    (group === 'rules' && subcommand === 'view');
   await interaction.deferReply({ flags: isPublic ? undefined : MessageFlags.Ephemeral });
 
   try {
     if (group === 'nickname') {
       await handleNicknameSubcommand(interaction, guildId, subcommand);
+      return;
+    }
+    if (group === 'rules') {
+      await handleRulesSubcommand(interaction, guildId, subcommand);
       return;
     }
 
@@ -392,17 +710,58 @@ export async function handleFn(interaction: ChatInputCommandInteraction): Promis
 
 export async function handleFnComponent(interaction: CommandComponentInteraction): Promise<void> {
   const [, action, embeddedGuildId] = interaction.customId.split(':');
-  if (action !== 'me') return;
+  const rulesAction = action === 'rules-me' || action === 'rules-refresh';
+  if (action !== 'me' && !rulesAction) return;
   if (interaction.guild === null || interaction.guildId !== embeddedGuildId) {
     await replyExpiredComponent(
       interaction,
-      'That ranked-role button belongs to another server. Run `/fn list` here.',
+      rulesAction
+        ? 'That auto-role button belongs to another server. Run `/fn rules view` here.'
+        : 'That ranked-role button belongs to another server. Run `/fn list` here.',
     );
     return;
   }
 
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   try {
+    if (action === 'rules-refresh') {
+      const actor = await requireGlobalPermission(
+        interaction.user.id,
+        'clubs:write',
+        permissionContext(interaction),
+      );
+      const result = await reconcileGuildRoles(interaction.guild, interaction.guildId);
+      logger.info('Auto roles refreshed from /fn component', {
+        guildId: interaction.guildId,
+        actorProfileId: actor.profileId,
+        rolesAdded: result.rolesAdded,
+        rolesRemoved: result.rolesRemoved,
+      });
+      await interaction.editReply({
+        content: `Auto roles refreshed: ${result.rolesAdded} added, ${result.rolesRemoved} removed.`,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (action === 'rules-me') {
+      const result = await reconcileGuildRolesForPlayer(
+        interaction.guildId ?? embeddedGuildId ?? '',
+        interaction.user.id,
+        { client: interaction.client },
+      );
+      await interaction.editReply({
+        content:
+          result.kind === 'not-verified'
+            ? 'No verified main account was found for you in this server. Verify with `/verify tag` first.'
+            : result.kind === 'not-member'
+              ? 'You are not a member of this server.'
+              : result.kind === 'guild-unavailable' || result.kind === 'not-configured'
+                ? 'Auto roles are not available in this server right now.'
+                : `Auto roles refreshed: ${result.rolesAdded} added, ${result.rolesRemoved} removed.`,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
     const result = await refreshMemberRankedRole(interaction.guild, interaction.user.id);
     await interaction.editReply({
       content:

@@ -582,6 +582,31 @@ async function writeAssignmentChanges(
   }
 }
 
+/**
+ * An unverified role follows the inverse of a verified main link: keep it for
+ * members who are still unlinked, and let the ledger plan remove it from a
+ * member who just became verified. This never adds the role to arbitrary
+ * members during a full reconcile; the join handler owns initial assignment.
+ */
+function preservedUnverifiedRoles(input: {
+  readonly member: GuildMember;
+  readonly context: ReconcileContext;
+}): DesiredRole[] {
+  if (input.context.links.some((link) => link.discordUserId === input.member.id)) return [];
+  return input.context.configs
+    .filter(
+      (config) =>
+        config.kind === 'unverified' &&
+        input.context.ledger.get(config.roleId) === 'unverified' &&
+        input.member.roles.cache.has(config.roleId),
+    )
+    .map((config) => ({
+      kind: 'unverified' as const,
+      tierKey: 'unverified',
+      roleId: config.roleId,
+    }));
+}
+
 async function applyForMember(input: {
   readonly guildId: string;
   readonly member: GuildMember;
@@ -590,8 +615,20 @@ async function applyForMember(input: {
   readonly db: SupabaseClient;
   readonly counts: MutableCounts;
 }): Promise<void> {
+  const roles = new Map(input.desired?.roles ?? []);
+  let effectiveDesired: DesiredAssignment | undefined = input.desired;
+  for (const role of preservedUnverifiedRoles(input)) {
+    if (roles.has(role.roleId)) continue;
+    roles.set(role.roleId, role);
+    effectiveDesired = {
+      discordUserId: input.member.id,
+      profileId: input.desired?.profileId ?? null,
+      playerId: input.desired?.playerId ?? '',
+      roles,
+    };
+  }
   const changes = planLedgerRoleChanges({
-    desiredRoleIds: input.desired === undefined ? [] : [...input.desired.roles.keys()],
+    desiredRoleIds: effectiveDesired === undefined ? [] : [...effectiveDesired.roles.keys()],
     heldRoleIds: [...input.member.roles.cache.keys()],
     managedRoleIds: [...input.context.ledger.keys()],
   });
@@ -600,7 +637,7 @@ async function applyForMember(input: {
     db: input.db,
     guildId: input.guildId,
     discordUserId: input.member.id,
-    desired: input.desired,
+    desired: effectiveDesired,
     active: input.context.assignments.get(input.member.id),
     added: applied.added,
     removed: applied.removed,
@@ -663,12 +700,13 @@ export async function setupGuildAutoRoles(
 
   const settings = await db
     .from('guild_settings')
-    .select('verified_role_id, ranked_role_ids, club_role_ids')
+    .select('verified_role_id, unverified_role_id, ranked_role_ids, club_role_ids')
     .eq('guild_id', guildId)
     .maybeSingle();
   requireOk(settings.error, 'Read role settings for auto setup');
   const legacy = record(settings.data);
   const verifiedRoleId = asString(legacy?.['verified_role_id']);
+  const unverifiedRoleId = asString(legacy?.['unverified_role_id']);
   const rankedRoleIds = parseStringMap(legacy?.['ranked_role_ids']);
   const clubRoleIds = parseStringMap(legacy?.['club_role_ids']);
 
@@ -683,6 +721,7 @@ export async function setupGuildAutoRoles(
     for (const [tierIndex, tierKey] of tierKeys.entries()) {
       let legacyRoleId: string | null = null;
       if (kind === 'verify') legacyRoleId = verifiedRoleId;
+      else if (kind === 'unverified') legacyRoleId = unverifiedRoleId;
       else if (kind === 'ranked') legacyRoleId = rankedRoleIds[tierKey.toUpperCase()] ?? null;
       else if (kind === 'club') legacyRoleId = clubRoleIds[tierKey] ?? null;
 
@@ -786,6 +825,277 @@ async function resolveOrCreateRole(
     reason: 'BrawlHub /auto setup managed role',
   });
   return { roleId: requireRoleId(created.id, 'The created role'), created: true };
+}
+
+/** Reuse or create the unverified role without touching any other configuration. */
+export async function ensureUnverifiedRole(
+  guild: Guild,
+  configuredRoleId: string | null,
+): Promise<string> {
+  await guild.roles.fetch();
+  return (await resolveOrCreateRole(guild, 'unverified', 'unverified', configuredRoleId)).roleId;
+}
+
+function requireRuleTier(kind: RoleKind, tierKey: string): string {
+  const parsed = tierKey.trim();
+  if (!DEFAULT_TIER_KEYS[kind].includes(parsed)) {
+    throw new AdminServiceError(
+      'invalid_tier',
+      `${ROLE_KIND_LABELS[kind]} does not support the tier ${tierKey || '(empty)'}.`,
+    );
+  }
+  return parsed;
+}
+
+/** All rules for a guild, including disabled rows, ordered by priority. */
+export async function listAutoRoleRules(
+  guildId: string,
+  options: RoleAutomationOptions = {},
+): Promise<AutoRoleConfig[]> {
+  return loadConfigs(requireGuildId(guildId), dbFor(options), false);
+}
+
+/** One rule by its declarative key; no defaults are rewritten. */
+export async function getAutoRoleRule(
+  guildId: string,
+  kind: RoleKind,
+  tierKey: string,
+  options: RoleAutomationOptions = {},
+): Promise<AutoRoleConfig | null> {
+  const parsedGuildId = requireGuildId(guildId);
+  const parsedTier = requireRuleTier(kind, tierKey);
+  const rules = await listAutoRoleRules(parsedGuildId, options);
+  return rules.find((rule) => rule.kind === kind && rule.tierKey === parsedTier) ?? null;
+}
+
+/** Upsert one rule and its ledger entry; unrelated kinds/tiers are untouched. */
+export async function saveAutoRoleRule(
+  input: {
+    readonly guildId: string;
+    readonly kind: RoleKind;
+    readonly tierKey: string;
+    readonly roleId: string;
+    readonly actor: AdminActor;
+  },
+  options: RoleAutomationOptions = {},
+): Promise<AutoRoleConfig> {
+  const guildId = requireGuildId(input.guildId);
+  if (!isRoleKind(input.kind)) {
+    throw new AdminServiceError('invalid_role_kind', 'Choose a supported auto-role kind.');
+  }
+  const tierKey = requireRuleTier(input.kind, input.tierKey);
+  const roleId = requireRoleId(input.roleId, 'The auto-role');
+  const db = dbFor(options);
+  const tierIndex = DEFAULT_TIER_KEYS[input.kind].indexOf(tierKey);
+  const priority = priorityFor(input.kind, Math.max(0, tierIndex));
+  const config = {
+    guild_id: guildId,
+    role_kind: input.kind,
+    tier_key: tierKey,
+    discord_role_id: roleId,
+    enabled: true,
+    priority,
+    updated_at: new Date().toISOString(),
+  };
+  const savedConfig = await db.from('guild_auto_role_configs').upsert(config, {
+    onConflict: 'guild_id,role_kind,tier_key',
+  });
+  requireOk(savedConfig.error, 'Save auto role rule');
+  const savedLedger = await db.from('guild_managed_roles').upsert(
+    {
+      guild_id: guildId,
+      discord_role_id: roleId,
+      role_kind: input.kind,
+      created_by_profile_id: input.actor.profileId,
+    },
+    { onConflict: 'guild_id,discord_role_id' },
+  );
+  requireOk(savedLedger.error, 'Save managed role ledger');
+  await recordAdminAudit(
+    {
+      actor: input.actor,
+      action: 'guild.auto_roles.rule_set',
+      targetType: 'guild',
+      targetId: guildId,
+      guildId,
+      details: { kind: input.kind, tierKey, discordRoleId: roleId },
+    },
+    { db, guildId },
+  );
+  return {
+    guildId,
+    kind: input.kind,
+    tierKey,
+    roleId,
+    enabled: true,
+    priority,
+  };
+}
+
+/** Remove one rule without changing any other configured default. */
+export async function clearAutoRoleRule(
+  input: {
+    readonly guildId: string;
+    readonly kind: RoleKind;
+    readonly tierKey: string;
+    readonly actor: AdminActor;
+  },
+  options: RoleAutomationOptions = {},
+): Promise<boolean> {
+  const guildId = requireGuildId(input.guildId);
+  const tierKey = requireRuleTier(input.kind, input.tierKey);
+  const db = dbFor(options);
+  const removed = await db
+    .from('guild_auto_role_configs')
+    .delete()
+    .eq('guild_id', guildId)
+    .eq('role_kind', input.kind)
+    .eq('tier_key', tierKey);
+  requireOk(removed.error, 'Clear auto role rule');
+  await recordAdminAudit(
+    {
+      actor: input.actor,
+      action: 'guild.auto_roles.rule_cleared',
+      targetType: 'guild',
+      targetId: guildId,
+      guildId,
+      details: { kind: input.kind, tierKey },
+    },
+    { db, guildId },
+  );
+  return true;
+}
+
+/** Flip the enabled flag on one rule; the role mapping itself is preserved. */
+export async function setAutoRoleRuleEnabled(
+  input: {
+    readonly guildId: string;
+    readonly kind: RoleKind;
+    readonly tierKey: string;
+    readonly enabled: boolean;
+    readonly actor: AdminActor;
+  },
+  options: RoleAutomationOptions = {},
+): Promise<AutoRoleConfig | null> {
+  const guildId = requireGuildId(input.guildId);
+  const tierKey = requireRuleTier(input.kind, input.tierKey);
+  const db = dbFor(options);
+  const updated = await db
+    .from('guild_auto_role_configs')
+    .update({ enabled: input.enabled, updated_at: new Date().toISOString() })
+    .eq('guild_id', guildId)
+    .eq('role_kind', input.kind)
+    .eq('tier_key', tierKey);
+  requireOk(updated.error, 'Update auto role rule');
+  await recordAdminAudit(
+    {
+      actor: input.actor,
+      action: input.enabled ? 'guild.auto_roles.rule_enabled' : 'guild.auto_roles.rule_disabled',
+      targetType: 'guild',
+      targetId: guildId,
+      guildId,
+      details: { kind: input.kind, tierKey, enabled: input.enabled },
+    },
+    { db, guildId },
+  );
+  return getAutoRoleRule(guildId, input.kind, tierKey, options);
+}
+
+export type JoinUnverifiedRoleResult =
+  | 'assigned'
+  | 'already-held'
+  | 'not-configured'
+  | 'verified'
+  | 'failed';
+
+/**
+ * Best-effort `guildMemberAdd` handler. It assigns only an explicitly enabled
+ * unverified auto role, and only when the member has no verified main link in
+ * this guild. It never throws into the gateway dispatcher.
+ */
+export async function assignUnverifiedRoleOnJoin(
+  member: GuildMember,
+  options: RoleAutomationOptions = {},
+): Promise<JoinUnverifiedRoleResult> {
+  try {
+    const guildId = requireGuildId(member.guild.id);
+    const db = dbFor(options);
+    const [configs, ledger, links] = await Promise.all([
+      loadConfigs(guildId, db, true),
+      loadLedger(guildId, db),
+      loadMainLinks(guildId, db),
+    ]);
+    const roles = configs
+      .filter(
+        (config) =>
+          config.kind === 'unverified' && ledger.get(config.roleId) === 'unverified',
+      )
+      .map((config) => config.roleId);
+    if (roles.length === 0) return 'not-configured';
+
+    const verified = selectGuildMainLinks(
+      links.map((link) => ({
+        discordUserId: link.discordUserId,
+        playerId: link.playerId,
+        isMain: link.isMain,
+      })),
+    ).some((link) => link.discordUserId === member.id);
+    if (verified) return 'verified';
+
+    let assigned = false;
+    for (const roleId of unique(roles)) {
+      if (member.roles.cache.has(roleId)) continue;
+      await member.roles.add(roleId, ROLE_REASON);
+      assigned = true;
+      try {
+        await db.from('guild_role_assignments').insert({
+          guild_id: guildId,
+          discord_user_id: member.id,
+          profile_id: null,
+          player_id: null,
+          discord_role_id: roleId,
+          source_kind: 'unverified',
+          source_id: 'unverified',
+          assigned_at: new Date().toISOString(),
+        });
+      } catch (error) {
+        // The Discord grant succeeded; a ledger write failure must not undo it.
+        logger.warn('Could not record an unverified join assignment', {
+          guildId,
+          roleId,
+          error: errorMessage(error),
+        });
+      }
+    }
+    return assigned ? 'assigned' : 'already-held';
+  } catch (error) {
+    logger.warn('Unverified join role assignment failed', {
+      guildId: member.guild?.id ?? 'unknown',
+      error: errorMessage(error),
+    });
+    return 'failed';
+  }
+}
+
+/**
+ * Register the join handler without awaiting it inside the Gateway emitter.
+ * The optional handler keeps the registration independently testable.
+ */
+export function registerGuildMemberAddUnverifiedRole(
+  client: Client,
+  handler: (member: GuildMember) => Promise<JoinUnverifiedRoleResult> = assignUnverifiedRoleOnJoin,
+): void {
+  client.on('guildMemberAdd', (member: GuildMember) => {
+    void handler(member)
+      .then((result) => {
+        if (result === 'assigned' || result === 'failed') {
+          logger.info('Unverified join role handled', { guildId: member.guild.id, result });
+        }
+      })
+      .catch((error: unknown) => {
+        logger.warn('Unverified join role handler threw', { error: errorMessage(error) });
+      });
+  });
 }
 
 /** Full guild reconciliation, with one durable sync-run row per attempt. */

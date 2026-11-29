@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { mdCode } from '../discord/embed-format';
-import { buildRoleMappingsEmbed, buildSyncStatusEmbed } from './embed';
-import type { GuildRoleMappingView, SyncStatusView } from './types';
+import { buildRoleMappingsEmbed, buildSettingsViewEmbed, buildSyncStatusEmbed } from './embed';
+import type { GuildRoleMappingView, GuildSettingsView, SyncStatusView } from './types';
 
 const lock = {
   scope: 'guild:1488531664962326571',
@@ -23,6 +23,41 @@ const run = {
   affectedClubIds: ['club-1'],
   clubTags: ['2UG9UGQJY'],
 };
+
+function settings(overrides: Partial<GuildSettingsView> = {}): GuildSettingsView {
+  return {
+    guildId: '123456789012345678',
+    announcementChannelId: '111111111111111111',
+    verifiedRoleId: '222222222222222222',
+    unverifiedRoleId: '333333333333333333',
+    overviewChannelId: null,
+    overviewMessageId: null,
+    overviewFields: [],
+    reportDailyChannelId: null,
+    reportWeeklyChannelId: null,
+    reportMonthlyChannelId: null,
+    rankedRoleIds: {},
+    verificationChannelId: null,
+    verificationMessageId: null,
+    verificationLogChannelId: '444444444444444444',
+    updatedAt: '2026-11-20T06:07:00.000Z',
+    ...overrides,
+  };
+}
+
+describe('buildSettingsViewEmbed', () => {
+  it('renders unverified role and verification log channel', () => {
+    const json = buildSettingsViewEmbed(settings()).toJSON();
+    const fields = json.fields ?? [];
+
+    expect(fields.find((field) => field.name === 'Unverified role')?.value).toBe(
+      '<@&333333333333333333>',
+    );
+    expect(fields.find((field) => field.name === 'Verification log channel')?.value).toBe(
+      '<#444444444444444444>',
+    );
+  });
+});
 
 describe('buildRoleMappingsEmbed', () => {
   it('renders custom role labels instead of raw IDs', () => {

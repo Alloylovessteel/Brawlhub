@@ -1,7 +1,15 @@
 export {
+  assignUnverifiedRoleOnJoin,
+  clearAutoRoleRule,
+  ensureUnverifiedRole,
+  getAutoRoleRule,
+  listAutoRoleRules,
   reconcileAllConfiguredRoles,
   reconcileGuildRoles,
   reconcileGuildRolesForPlayer,
+  registerGuildMemberAddUnverifiedRole,
+  saveAutoRoleRule,
+  setAutoRoleRuleEnabled,
   setRoleAutomationClient,
   setupGuildAutoRoles,
 } from './service.js';
@@ -9,6 +17,7 @@ export type {
   AutoRoleConfig,
   AutoRoleSetupSummary,
   GuildRoleReconcileResult,
+  JoinUnverifiedRoleResult,
   MemberHookResult,
   ReconcileAllRolesResult,
   ReconcileCounts,
@@ -18,6 +27,7 @@ export {
   computeDesiredTierKeys,
   countProfileBrawlers,
   DEFAULT_TIER_KEYS,
+  isRoleKind,
   ROLE_KINDS,
   ROLE_KIND_LABELS,
 } from './tiers.js';
