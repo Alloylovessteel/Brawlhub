@@ -4,6 +4,7 @@ import {
   deleteUserDataForDiscordUser,
   findVerifiedPlayerForDiscordUser,
   linkPlayerManually,
+  listActiveVerifiedLinksForDiscordUsers,
   listGuildVerifiedLinks,
   listLinkedAccounts,
   revokeVerification,
@@ -87,6 +88,10 @@ function fakeDb(tables: Record<string, TableResponse>): FakeDb {
     }
 
     limit(): this {
+      return this;
+    }
+
+    range(): this {
       return this;
     }
 
@@ -431,6 +436,80 @@ describe('listGuildVerifiedLinks', () => {
     expect(db.rpcs).toHaveLength(2);
     expect(db.rpcs[1]?.args['p_after_verified_at']).toBe(microsecondTime(999_500));
     expect(db.rpcs[1]?.args['p_after_id']).toBe('v-1');
+  });
+});
+
+describe('listActiveVerifiedLinksForDiscordUsers', () => {
+  const DISCORD_USER_ID = '983248496884875286';
+  const verificationRow = {
+    id: 'v-1',
+    profile_id: 'profile-1',
+    player_id: 'player-1',
+    is_main: true,
+    method: 'api_snapshot',
+    verified_at: '2026-11-29T00:00:00.000Z',
+    player: { tag: '#PYQLQCLU0', name: 'Doom!' },
+  };
+
+  it('reads active links for an explicit member without requiring a club', async () => {
+    const db = fakeDb({
+      profiles: {
+        select: {
+          data: [{ id: 'profile-1', discord_user_id: DISCORD_USER_ID, username: 'doom' }],
+          error: null,
+        },
+      },
+      player_verifications: { select: { data: [verificationRow], error: null } },
+    });
+
+    const result = await listActiveVerifiedLinksForDiscordUsers([DISCORD_USER_ID], {
+      db: db.client,
+    });
+
+    expect(result).toEqual([
+      expect.objectContaining({
+        verificationId: 'v-1',
+        discordUserId: DISCORD_USER_ID,
+        playerId: 'player-1',
+        tag: 'PYQLQCLU0',
+        name: 'Doom!',
+        isMain: true,
+      }),
+    ]);
+  });
+
+  it('falls back to the Discord directory for legacy profile mappings', async () => {
+    const db = fakeDb({
+      profiles: { select: { data: [], error: null } },
+      discord_users: {
+        select: {
+          data: [
+            {
+              discord_user_id: DISCORD_USER_ID,
+              profile_id: 'profile-1',
+              username: 'doom',
+            },
+          ],
+          error: null,
+        },
+      },
+      player_verifications: { select: { data: [verificationRow], error: null } },
+    });
+
+    const result = await listActiveVerifiedLinksForDiscordUsers([DISCORD_USER_ID], {
+      db: db.client,
+    });
+
+    expect(result).toHaveLength(1);
+    expect(result[0]?.discordUserId).toBe(DISCORD_USER_ID);
+  });
+
+  it('returns no links for invalid Discord IDs', async () => {
+    const db = fakeDb({});
+
+    await expect(
+      listActiveVerifiedLinksForDiscordUsers(['not-a-snowflake'], { db: db.client }),
+    ).resolves.toEqual([]);
   });
 });
 

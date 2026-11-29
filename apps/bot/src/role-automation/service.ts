@@ -15,7 +15,10 @@ import type { AdminActor } from '../admin/types.js';
 import { asNumber, asString, record, requireOk } from '../clubs/service.js';
 import { readGuildMembershipRoles } from '../club-roles/service.js';
 import { selectGuildMainLinks } from '../ranked-roles/service.js';
-import { listGuildVerifiedLinks } from '../verification/service.js';
+import {
+  listActiveVerifiedLinksForDiscordUsers,
+  listGuildVerifiedLinks,
+} from '../verification/service.js';
 import {
   planLedgerRoleChanges,
   selectStaleAssignmentRoleIds,
@@ -340,15 +343,59 @@ async function loadAssignments(
   return assignments;
 }
 
-async function loadMainLinks(guildId: string, db: SupabaseClient): Promise<MainLink[]> {
-  const links = await listGuildVerifiedLinks(guildId, { db });
-  return selectGuildMainLinks(
+async function loadMainLinks(
+  guildId: string,
+  db: SupabaseClient,
+  discordUserIds: readonly string[] = [],
+): Promise<MainLink[]> {
+  // Registered clubs remain the club-rank source. Stat/verified roles also
+  // follow verified guild members who are not in any tracked club.
+  const [clubLinks, memberLinks] = await Promise.all([
+    listGuildVerifiedLinks(guildId, { db }),
+    listActiveVerifiedLinksForDiscordUsers(discordUserIds, { db }),
+  ]);
+  const merged = new Map<string, (typeof clubLinks)[number]>();
+  for (const link of [...clubLinks, ...memberLinks]) {
+    const key = `${link.discordUserId}:${link.playerId}`;
+    const existing = merged.get(key);
+    if (existing === undefined || (!existing.isMain && link.isMain)) merged.set(key, link);
+  }
+  const links = [...merged.values()];
+  const mains = selectGuildMainLinks(
     links.map((link) => ({
       discordUserId: link.discordUserId,
       playerId: link.playerId,
       isMain: link.isMain,
     })),
   );
+  const byUser = new Map<string, MainLink>(
+    mains.map((link) => [
+      link.discordUserId,
+      {
+        discordUserId: link.discordUserId,
+        playerId: link.playerId,
+        isMain: link.isMain,
+      },
+    ]),
+  );
+
+  // A freshly verified first account can still be unmarked. Use the newest
+  // active link instead of dropping that member from role automation.
+  for (const link of links) {
+    if (byUser.has(link.discordUserId)) continue;
+    const candidates = links.filter((candidate) => candidate.discordUserId === link.discordUserId);
+    const fallback = [...candidates].sort((a, b) => {
+      const byTime = (b.verifiedAt ?? '').localeCompare(a.verifiedAt ?? '');
+      return byTime !== 0 ? byTime : a.playerId.localeCompare(b.playerId);
+    })[0];
+    if (fallback === undefined) continue;
+    byUser.set(fallback.discordUserId, {
+      discordUserId: fallback.discordUserId,
+      playerId: fallback.playerId,
+      isMain: false,
+    });
+  }
+  return [...byUser.values()];
 }
 
 async function loadProfiles(
@@ -391,11 +438,12 @@ async function loadPlayers(
 async function loadReconcileContext(
   guildId: string,
   db: SupabaseClient,
+  discordUserIds: readonly string[] = [],
 ): Promise<ReconcileContext> {
   const [configs, ledger, links] = await Promise.all([
     loadConfigs(guildId, db, true),
     loadLedger(guildId, db),
-    loadMainLinks(guildId, db),
+    loadMainLinks(guildId, db, discordUserIds),
   ]);
   const [profiles, players, membershipRoles, assignments] = await Promise.all([
     loadProfiles(db, links.map((link) => link.discordUserId)),
@@ -1023,7 +1071,7 @@ export async function assignUnverifiedRoleOnJoin(
     const [configs, ledger, links] = await Promise.all([
       loadConfigs(guildId, db, true),
       loadLedger(guildId, db),
-      loadMainLinks(guildId, db),
+      loadMainLinks(guildId, db, [member.id]),
     ]);
     const roles = configs
       .filter(
@@ -1114,8 +1162,6 @@ export async function reconcileGuildRoles(
 
   try {
     runId = await startSyncRun(parsedGuildId, db);
-    const context = await loadReconcileContext(parsedGuildId, db);
-    const desiredByUser = buildDesiredAssignments(context);
     let members: Collection<string, GuildMember> | null = null;
     let memberListError: string | null = null;
     try {
@@ -1123,6 +1169,12 @@ export async function reconcileGuildRoles(
     } catch (error) {
       memberListError = errorMessage(error);
     }
+    const context = await loadReconcileContext(
+      parsedGuildId,
+      db,
+      members === null ? [] : [...members.keys()],
+    );
+    const desiredByUser = buildDesiredAssignments(context);
     const partialErrors: string[] = [];
     if (memberListError !== null) {
       partialErrors.push(`Member list unavailable: ${memberListError}`);
@@ -1328,7 +1380,7 @@ export async function reconcileGuildRolesForPlayer(
   }
   if (guild.id !== parsedGuildId) return { kind: 'guild-unavailable', ...freshCounts() };
 
-  const context = await loadReconcileContext(parsedGuildId, db);
+  const context = await loadReconcileContext(parsedGuildId, db, [userId]);
   if (context.configs.length === 0 || context.ledger.size === 0) {
     return { kind: 'not-configured', ...freshCounts() };
   }

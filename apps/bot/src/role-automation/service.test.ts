@@ -23,6 +23,7 @@ vi.mock('../club-roles/service.js', () => ({
 
 vi.mock('../verification/service.js', () => ({
   listGuildVerifiedLinks: vi.fn(async () => []),
+  listActiveVerifiedLinksForDiscordUsers: vi.fn(async () => []),
 }));
 
 vi.mock('../ranked-roles/service.js', () => ({
@@ -39,7 +40,10 @@ vi.mock('@brawlhub/logging', () => ({
   createLogger: () => ({ info: () => undefined, warn: () => undefined }),
 }));
 
-import { listGuildVerifiedLinks } from '../verification/service.js';
+import {
+  listActiveVerifiedLinksForDiscordUsers,
+  listGuildVerifiedLinks,
+} from '../verification/service.js';
 import {
   assignUnverifiedRoleOnJoin,
   clearAutoRoleRule,
@@ -314,6 +318,7 @@ describe('unverified auto role removal after verification', () => {
     (listGuildVerifiedLinks as any).mockResolvedValue([
       { discordUserId: PRESENT_USER, playerId: 'player-1', isMain: true },
     ]);
+    (listActiveVerifiedLinksForDiscordUsers as any).mockResolvedValue([]);
   });
 
   it('removes the managed unverified role through the existing ledger plan', async () => {
@@ -391,6 +396,7 @@ describe('unverified auto role removal after verification', () => {
 describe('unverified join handler', () => {
   beforeEach(() => {
     (listGuildVerifiedLinks as any).mockResolvedValue([]);
+    (listActiveVerifiedLinksForDiscordUsers as any).mockResolvedValue([]);
   });
 
   it('assigns the enabled unverified role to an unlinked member and records it', async () => {
@@ -415,6 +421,7 @@ describe('unverified join handler', () => {
     (listGuildVerifiedLinks as any).mockResolvedValue([
       { discordUserId: PRESENT_USER, playerId: 'player-1', isMain: true },
     ]);
+    (listActiveVerifiedLinksForDiscordUsers as any).mockResolvedValue([]);
     const fake = createUnverifiedFakeDb();
     const member = unverifiedMember(PRESENT_USER);
 
@@ -433,9 +440,63 @@ describe('unverified join handler', () => {
   });
 });
 
+describe('verified members outside tracked clubs', () => {
+  beforeEach(() => {
+    (listGuildVerifiedLinks as any).mockResolvedValue([]);
+    (listActiveVerifiedLinksForDiscordUsers as any).mockResolvedValue([]);
+  });
+
+  it('assigns verified stat roles from an active link with no club membership', async () => {
+    const fake = createFakeDb();
+    fake.tables.guild_auto_role_configs = [
+      {
+        guild_id: GUILD_ID,
+        role_kind: 'verify',
+        tier_key: 'verified',
+        discord_role_id: MANAGED_ROLE,
+        enabled: true,
+        priority: 1,
+      },
+    ];
+    fake.tables.guild_role_assignments = [];
+    fake.tables.profiles = [{ id: 'profile-1', discord_user_id: PRESENT_USER }];
+    fake.tables.players = [{ id: 'player-1', trophies: 10000 }];
+    (listActiveVerifiedLinksForDiscordUsers as any).mockResolvedValue([
+      {
+        verificationId: 'v-1',
+        playerId: 'player-1',
+        discordUserId: PRESENT_USER,
+        discordUsername: 'Doom',
+        tag: 'PYQLQCLU0',
+        name: 'Doom!',
+        isMain: true,
+        method: 'api_snapshot',
+        verifiedAt: '2026-11-29T00:00:00.000Z',
+      },
+    ]);
+
+    const member = unverifiedMember(PRESENT_USER);
+    const guild = {
+      id: GUILD_ID,
+      members: {
+        fetch: vi.fn(async (userId?: string) =>
+          userId === undefined ? new Map([[PRESENT_USER, member]]) : member,
+        ),
+      },
+      roles: { cache: new Map(), fetch: vi.fn(async () => undefined) },
+    } as unknown as Guild;
+
+    const result = await reconcileGuildRoles(guild, GUILD_ID, { db: fake.db as any });
+
+    expect(member.roles.add).toHaveBeenCalledWith(MANAGED_ROLE, 'BrawlHub auto roles');
+    expect(result.rolesAdded).toBe(1);
+  });
+});
+
 describe('individual auto-role rules', () => {
   beforeEach(() => {
     (listGuildVerifiedLinks as any).mockResolvedValue([]);
+    (listActiveVerifiedLinksForDiscordUsers as any).mockResolvedValue([]);
   });
 
   const actor = {

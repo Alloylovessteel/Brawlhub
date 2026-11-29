@@ -277,6 +277,13 @@ export interface RegisteredLinkView extends LinkedAccountView {
 
 /** Page size below PostgREST's max_rows (1000). */
 const GUILD_LINK_PAGE_SIZE = 500;
+const VERIFIED_LINK_PAGE_SIZE = 500;
+const VERIFIED_ID_CHUNK_SIZE = 500;
+const VERIFIED_PROFILE_CHUNK_SIZE = 250;
+
+const USER_VERIFICATION_SELECT =
+  'id, profile_id, player_id, is_main, method, verified_at, ' +
+  'player:players!player_verifications_player_id_fkey(tag, name)';
 
 function parseGuildLinkRow(value: unknown): RegisteredLinkView | null {
   if (value === null || typeof value !== 'object') return null;
@@ -362,6 +369,140 @@ export async function listGuildVerifiedLinks(
     afterId = nextId;
   }
 
+  return links;
+}
+
+function chunkValues<T>(values: readonly T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < values.length; index += size) {
+    chunks.push([...values.slice(index, index + size)]);
+  }
+  return chunks;
+}
+
+interface ProfileIdentity {
+  readonly discordUserId: string;
+  readonly username: string | null;
+}
+
+function parseUserVerificationRow(
+  value: unknown,
+  profiles: ReadonlyMap<string, ProfileIdentity>,
+): RegisteredLinkView | null {
+  if (value === null || typeof value !== 'object') return null;
+  const row = value as Record<string, unknown>;
+  const verificationId = asString(row.id);
+  const profileId = asString(row.profile_id);
+  const playerId = asString(row.player_id);
+  const identity = profileId === null ? undefined : profiles.get(profileId);
+  if (verificationId === null || playerId === null || identity === undefined) return null;
+  const player = row.player;
+  if (player === null || typeof player !== 'object') return null;
+  const parsedTag = brawlTagSchema.safeParse(
+    asString((player as Record<string, unknown>).tag) ?? '',
+  );
+  if (!parsedTag.success) return null;
+  return {
+    verificationId,
+    playerId,
+    discordUserId: identity.discordUserId,
+    discordUsername: identity.username,
+    tag: parsedTag.data,
+    name: asString((player as Record<string, unknown>).name),
+    isMain: row.is_main === true,
+    method: asString(row.method) ?? 'api_snapshot',
+    verifiedAt: asString(row.verified_at),
+  };
+}
+
+/**
+ * List active verification links for an explicit set of Discord users, without
+ * requiring club membership. Guild scope stays with the caller's member list;
+ * paging keeps one capped REST read from hiding eligible verified accounts.
+ */
+export async function listActiveVerifiedLinksForDiscordUsers(
+  discordUserIds: readonly string[],
+  options: { db?: SupabaseClient } = {},
+): Promise<RegisteredLinkView[]> {
+  const ids = [
+    ...new Set(
+      discordUserIds
+        .map((value) => value.trim())
+        .filter((value) => /^\d{17,20}$/.test(value)),
+    ),
+  ];
+  if (ids.length === 0) return [];
+  const db = options.db ?? createTrustedClient();
+  const identities = new Map<string, ProfileIdentity>();
+
+  for (const chunk of chunkValues(ids, VERIFIED_ID_CHUNK_SIZE)) {
+    const result = await db
+      .from('profiles')
+      .select('id, discord_user_id, username')
+      .in('discord_user_id', chunk);
+    requireOk(result.error, 'Read profiles for verified member links');
+    for (const value of Array.isArray(result.data) ? result.data : []) {
+      if (value === null || typeof value !== 'object') continue;
+      const row = value as Record<string, unknown>;
+      const profileId = asString(row.id);
+      const discordUserId = asString(row.discord_user_id);
+      if (profileId === null || discordUserId === null) continue;
+      identities.set(profileId, {
+        discordUserId,
+        username: asString(row.username),
+      });
+    }
+  }
+
+  const resolvedIds = new Set(
+    [...identities.values()].map((identity) => identity.discordUserId),
+  );
+  const unresolved = ids.filter((id) => !resolvedIds.has(id));
+  for (const chunk of chunkValues(unresolved, VERIFIED_ID_CHUNK_SIZE)) {
+    const result = await db
+      .from('discord_users')
+      .select('discord_user_id, profile_id, username')
+      .in('discord_user_id', chunk);
+    requireOk(result.error, 'Read Discord user directory for verified member links');
+    for (const value of Array.isArray(result.data) ? result.data : []) {
+      if (value === null || typeof value !== 'object') continue;
+      const row = value as Record<string, unknown>;
+      const profileId = asString(row.profile_id);
+      const discordUserId = asString(row.discord_user_id);
+      if (profileId === null || discordUserId === null || identities.has(profileId)) continue;
+      identities.set(profileId, {
+        discordUserId,
+        username: asString(row.username),
+      });
+    }
+  }
+  if (identities.size === 0) return [];
+
+  const links: RegisteredLinkView[] = [];
+  const seen = new Set<string>();
+  for (const chunk of chunkValues([...identities.keys()], VERIFIED_PROFILE_CHUNK_SIZE)) {
+    for (let offset = 0; ; offset += VERIFIED_LINK_PAGE_SIZE) {
+      const result = await db
+        .from('player_verifications')
+        .select(USER_VERIFICATION_SELECT)
+        .in('profile_id', chunk)
+        .eq('status', 'active')
+        .order('verified_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(offset, offset + VERIFIED_LINK_PAGE_SIZE - 1);
+      requireOk(result.error, 'Read active verified member links');
+      const page = Array.isArray(result.data) ? result.data : [];
+      for (const value of page) {
+        const link = parseUserVerificationRow(value, identities);
+        if (link === null) continue;
+        const key = `${link.discordUserId}:${link.playerId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        links.push(link);
+      }
+      if (page.length < VERIFIED_LINK_PAGE_SIZE) break;
+    }
+  }
   return links;
 }
 
