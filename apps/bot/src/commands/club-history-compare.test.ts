@@ -47,6 +47,7 @@ vi.mock('../clubs/service', () => mocks.service);
 vi.mock('../brawltools/client.js', () => mocks.brawltools);
 
 import { handleClubCompare, handleClubCompareAutocomplete } from './club-compare';
+import { handleClubsComponent } from './clubs';
 import { handleClubHistory, handleClubHistoryAutocomplete, handleClubHistoryComponent } from './club-history';
 
 function chatInteraction(options: Record<string, string | null> = {}, userId = 'user-1') {
@@ -411,6 +412,46 @@ describe('/clubs compare command', () => {
     expect(fetchClubChart).toHaveBeenCalledWith('Q8VR', 3);
     expect(payload.content).toContain('Images by BrawlTools');
     expect(payload.files).toHaveLength(2);
+    expect(payload.attachments).toEqual([]);
+    const menu = payload.components[0].toJSON().components[0];
+    expect(menu.custom_id).toBe('clubs:compare-view:guild-1:user-1:2C0Y:Q8VR');
+    expect(menu.options).toHaveLength(4);
+    expect(menu.options.find((option: { value: string }) => option.value === 'chart').default).toBe(
+      true,
+    );
+  });
+
+  it('builds the comparison dropdown from tags typed with a leading hash', async () => {
+    mocks.service.loadCompareView.mockResolvedValue(compareResult(true));
+    const interaction = chatInteraction({ first: '#2c0y', second: '#q8vr' });
+
+    await handleClubCompare(interaction);
+
+    const menu = replyPayload(interaction, 'editReply').components[0].toJSON().components[0];
+    expect(menu.custom_id).toBe('clubs:compare-view:guild-1:user-1:2C0Y:Q8VR');
+  });
+
+  it('switches a posted club comparison in place from the attached dropdown', async () => {
+    const fetchClubImage = vi.fn(async () => Buffer.from('image-png'));
+    mocks.brawltools.createBrawlToolsClient.mockReturnValue({ ...noTools(), fetchClubImage });
+    mocks.service.loadCompareView.mockResolvedValue(compareResult(true));
+    const interaction = selectInteraction(
+      'clubs:compare-view:guild-1:user-1:2C0Y:Q8VR',
+      ['image'],
+    );
+
+    await handleClubsComponent(interaction);
+
+    expect(fetchClubImage).toHaveBeenCalledWith('2C0Y', 1);
+    expect(fetchClubImage).toHaveBeenCalledWith('Q8VR', 1);
+    const payload = replyPayload(interaction, 'editReply');
+    expect(payload.content).toContain('Images by BrawlTools');
+    expect(payload.attachments).toEqual([]);
+    expect(payload.files).toHaveLength(2);
+    const menu = payload.components[0].toJSON().components[0];
+    expect(menu.options.find((option: { value: string }) => option.value === 'image').default).toBe(
+      true,
+    );
   });
 
   it('warns when the two clubs have different snapshot times', async () => {

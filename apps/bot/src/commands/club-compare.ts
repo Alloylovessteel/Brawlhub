@@ -1,18 +1,9 @@
 import {
-  AttachmentBuilder,
   SlashCommandBuilder,
   type AutocompleteInteraction,
   type ChatInputCommandInteraction,
 } from 'discord.js';
-import {
-  fetchBrawlToolsClubChart,
-  fetchBrawlToolsClubImage,
-  loadClubHistoryContext,
-} from '../clubs/brawltools-enrichment.js';
-import { getBotConfig } from '../config';
-import { buildCompareEmbed } from '../clubs/embed';
-import { loadCompareView } from '../clubs/service';
-import { cleanTag, escapeMarkdown } from '../discord/format';
+import { buildClubCompareReply } from './club-visual-service.js';
 import { replyClubLookupFailure, respondWithClubChoices } from './club-utils';
 
 const COMPARE_VIEWS = ['summary', 'history', 'chart', 'image'] as const;
@@ -56,73 +47,28 @@ export async function handleClubCompare(interaction: ChatInputCommandInteraction
   const firstTag = interaction.options.getString('first', true);
   const secondTag = interaction.options.getString('second', true);
   const mode = compareViewMode(interaction.options.getString('view', false));
-  const config = getBotConfig();
-  const result = await loadCompareView({
+
+  const built = await buildClubCompareReply({
+    guildId: interaction.guildId,
+    userId: interaction.user.id,
     firstTag,
     secondTag,
-    guildId: interaction.guildId,
-    seasonStartIso: config.seasonStartIso,
+    mode,
   });
-
-  if (result.kind !== 'ok') {
-    await replyClubLookupFailure(interaction, result);
+  if (built.kind === 'lookup-failure') {
+    await replyClubLookupFailure(interaction, built.failure);
     return;
   }
-
-  const embed = buildCompareEmbed(result.value, config);
-  const tags = [result.value.first.club.tag, result.value.second.club.tag];
-
-  if (mode === 'history') {
-    const contexts = await Promise.all(
-      tags.map(async (tag) => ({
-        tag,
-        context: await loadClubHistoryContext(tag, '30d', {
-          seasonStartIso: config.seasonStartIso,
-        }),
-      })),
-    );
-    const lines = contexts.flatMap(({ tag, context }) =>
-      context === null ? [] : [`**#${escapeMarkdown(cleanTag(tag))}**`, context],
-    );
+  if (built.kind === 'failure') {
     await interaction.editReply({
-      ...(lines.length === 0 ? {} : { content: lines.join('\n').slice(0, 1900) }),
-      embeds: [embed],
+      content: built.content,
       allowedMentions: { parse: [] },
     });
     return;
   }
-
-  if (mode === 'chart' || mode === 'image') {
-    const option = mode === 'chart' ? 3 : 1;
-    const images = await Promise.all(
-      tags.map(async (tag) =>
-        mode === 'chart'
-          ? fetchBrawlToolsClubChart(tag, option)
-          : fetchBrawlToolsClubImage(tag, option),
-      ),
-    );
-    const files = images.flatMap((png, index) =>
-      png === null
-        ? []
-        : [
-            new AttachmentBuilder(png, {
-              name: `brawlhub-club-${cleanTag(tags[index] ?? 'club')}-${mode}.png`,
-            }),
-          ],
-    );
-    if (files.length > 0) {
-      await interaction.editReply({
-        content: `Image${files.length === 2 ? 's' : ''} by BrawlTools · stored official comparison below`,
-        embeds: [embed],
-        files,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-  }
-
   await interaction.editReply({
-    embeds: [embed],
+    ...built.payload,
+    attachments: [],
     allowedMentions: { parse: [] },
   });
 }

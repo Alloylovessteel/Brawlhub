@@ -38,6 +38,8 @@ const LEGACY_CUSTOM_IDS: readonly {
   { customId: `club-overview:toggle:${GUILD_ID}`, prefix: 'club-overview', anchor: 'clubs' },
   { customId: `club-overview:done:${GUILD_ID}`, prefix: 'club-overview', anchor: 'clubs' },
   { customId: `clubs:overview:${GUILD_ID}`, prefix: 'clubs', anchor: 'clubs' },
+  { customId: 'clubs:view:guild-1:user-1:2C0Y', prefix: 'clubs', anchor: 'clubs' },
+  { customId: 'clubs:compare-view:guild-1:user-1:2C0Y:Q8VR', prefix: 'clubs', anchor: 'clubs' },
   { customId: `clubs:page:2`, prefix: 'clubs', anchor: 'clubs' },
   { customId: `clublogs:page:2`, prefix: 'clublogs', anchor: 'clubs' },
   { customId: `register-club:confirm:${NONCE}`, prefix: 'register-club', anchor: 'clubs' },

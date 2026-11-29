@@ -286,6 +286,14 @@ describe('Option 3 anchor option preservation', () => {
     });
     expect(optionNamed(details.options ?? [], 'sort').options).toBeUndefined();
 
+    const overview = optionNamed(clubsOptions, 'overview');
+    expect(optionNamed(overview.options ?? [], 'tag')).toMatchObject({
+      name: 'tag',
+      autocomplete: true,
+      max_length: 11,
+    });
+    expect(optionNamed(overview.options ?? [], 'style')).toBeDefined();
+
     const compare = optionNamed(clubsOptions, 'compare');
     expect(optionNamed(compare.options ?? [], 'first')).toMatchObject({
       name: 'first',

@@ -11,7 +11,6 @@ import {
 } from 'discord.js';
 import type { CommandComponentInteraction } from '../discord/interactions.js';
 import { getBotConfig } from '../config';
-import { fetchBrawlToolsClubImage } from '../clubs/brawltools-enrichment.js';
 import { buildClubsPageEmbed, paginateClubs } from '../clubs/embed';
 import type { ClubSummary } from '../clubs/types';
 import { loadClubSummaries } from '../clubs/service';
@@ -23,7 +22,17 @@ import {
   parseClubChartCustomId,
   type ClubDetailsReply,
 } from './club';
+import {
+  clubVisualSelectRow,
+  parseClubCompareSelectCustomId,
+  parseClubVisualSelectCustomId,
+  selectedClubCompareMode,
+  selectedClubVisualMode,
+  type ClubCompareSelectAction,
+  type ClubVisualSelectAction,
+} from './club-image-select.js';
 import { mapClubLookupFailureMessage } from './club-utils';
+import { buildClubCompareReply, buildClubOverviewVisualReply } from './club-visual-service.js';
 import { replyWithSafeError } from '../discord/errors';
 import { chartFailureMessage, loadOrRenderChart } from '../images/chart-service.js';
 import {
@@ -105,7 +114,8 @@ export async function handleClubs(interaction: ChatInputCommandInteraction): Pro
     await interaction.deferReply();
     const style = overviewStyle(interaction.options.getString('style', false));
     if (style !== 'classic') {
-      if (interaction.guildId === null) {
+      const guildId = interaction.guildId;
+      if (guildId === null) {
         await interaction.editReply({
           content: 'Club images and charts are only available in a server.',
           allowedMentions: { parse: [] },
@@ -115,7 +125,7 @@ export async function handleClubs(interaction: ChatInputCommandInteraction): Pro
 
       let tag = cleanTag(interaction.options.getString('tag', false) ?? '');
       if (tag === '') {
-        const summaries = await loadClubSummaries(interaction.guildId);
+        const summaries = await loadClubSummaries(guildId);
         tag = cleanTag(summaries[0]?.club.tag ?? '');
       }
       if (tag === '') {
@@ -126,40 +136,29 @@ export async function handleClubs(interaction: ChatInputCommandInteraction): Pro
         return;
       }
 
-      if (style === 'image') {
-        const png = await fetchBrawlToolsClubImage(tag, 1);
-        if (png !== null) {
-          await interaction.editReply({
-            content: `Image by BrawlTools · club \`#${tag}\``,
-            files: [new AttachmentBuilder(png, { name: `brawlhub-club-${tag}-image.png` })],
-            components: [],
-            allowedMentions: { parse: [] },
-          });
-          return;
-        }
-      }
-
-      const result = await loadOrRenderChart({
-        guildId: interaction.guildId,
-        kind: 'club',
+      const built = await buildClubOverviewVisualReply({
+        guildId,
+        userId: interaction.user.id,
         tag,
-        option: 'trophies',
-        period: '90d',
+        mode: style === 'chart' ? 'trophies' : 'image',
       });
-      if (result.kind === 'failure') {
+      if (built.kind === 'failure') {
         await interaction.editReply({
-          content: chartFailureMessage(result.failure),
+          content: built.content,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (built.kind === 'lookup-failure') {
+        await interaction.editReply({
+          content: mapClubLookupFailureMessage(built.failure),
           allowedMentions: { parse: [] },
         });
         return;
       }
       await interaction.editReply({
-        content:
-          result.image.source === 'brawltools'
-            ? `Image by BrawlTools · club \`#${tag}\``
-            : `Stored trophy history for club \`#${tag}\``,
-        files: [new AttachmentBuilder(result.image.png, { name: result.image.fileName })],
-        components: [],
+        ...built.payload,
+        attachments: [],
         allowedMentions: { parse: [] },
       });
       return;
@@ -241,13 +240,15 @@ export async function handleClubChart(
       });
       return;
     }
+    const selector = clubVisualSelectRow(interaction.guildId, interaction.user.id, tag, 'trophies');
     await interaction.editReply({
       content:
         result.image.source === 'brawltools'
           ? `Image by BrawlTools · club \`#${tag}\``
           : `Stored trophy history for club \`#${tag}\``,
       files: [new AttachmentBuilder(result.image.png, { name: result.image.fileName })],
-      components: [],
+      components: selector === null ? [] : [selector],
+      attachments: [],
       allowedMentions: { parse: [] },
     });
   } catch (error) {
@@ -258,8 +259,147 @@ export async function handleClubChart(
   }
 }
 
-/** Handle Previous/Next buttons, Chart and the overview select menu. */
+async function respondInvalidControl(interaction: CommandComponentInteraction): Promise<void> {
+  if (!interaction.deferred && !interaction.replied) await interaction.deferUpdate();
+  await interaction.editReply({
+    content: 'That control is no longer valid.',
+    embeds: [],
+    components: [],
+    allowedMentions: { parse: [] },
+  });
+}
+
+/** Rebuild a posted club overview visual from its attached dropdown. */
+async function handleClubVisualSelection(
+  interaction: CommandComponentInteraction,
+  action: ClubVisualSelectAction,
+): Promise<void> {
+  if (interaction.guildId !== action.guildId || interaction.user.id !== action.userId) {
+    await respondInvalidControl(interaction);
+    return;
+  }
+  if (typeof interaction.isStringSelectMenu !== 'function' || !interaction.isStringSelectMenu()) {
+    await respondInvalidControl(interaction);
+    return;
+  }
+  const mode = selectedClubVisualMode(interaction.values);
+  if (mode === null) {
+    await respondInvalidControl(interaction);
+    return;
+  }
+
+  try {
+    await interaction.deferUpdate();
+    const built = await buildClubOverviewVisualReply({
+      guildId: action.guildId,
+      userId: action.userId,
+      tag: action.tag,
+      mode,
+    });
+    if (built.kind === 'failure') {
+      await interaction.editReply({
+        content: built.content,
+        embeds: [],
+        components: [],
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (built.kind === 'lookup-failure') {
+      await interaction.editReply({
+        content: mapClubLookupFailureMessage(built.failure),
+        embeds: [],
+        components: [],
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    await interaction.editReply({
+      ...built.payload,
+      attachments: [],
+      allowedMentions: { parse: [] },
+    });
+  } catch (error) {
+    logger.error('Interactive club visual switch failed', {
+      error: error instanceof Error ? error.message : 'unknown error',
+    });
+    await replyWithSafeError(interaction);
+  }
+}
+
+/** Rebuild a posted club comparison from its attached dropdown. */
+async function handleClubCompareSelection(
+  interaction: CommandComponentInteraction,
+  action: ClubCompareSelectAction,
+): Promise<void> {
+  if (interaction.guildId !== action.guildId || interaction.user.id !== action.userId) {
+    await respondInvalidControl(interaction);
+    return;
+  }
+  if (typeof interaction.isStringSelectMenu !== 'function' || !interaction.isStringSelectMenu()) {
+    await respondInvalidControl(interaction);
+    return;
+  }
+  const mode = selectedClubCompareMode(interaction.values);
+  if (mode === null) {
+    await respondInvalidControl(interaction);
+    return;
+  }
+
+  try {
+    await interaction.deferUpdate();
+    const built = await buildClubCompareReply({
+      guildId: action.guildId,
+      userId: action.userId,
+      firstTag: action.firstTag,
+      secondTag: action.secondTag,
+      mode,
+    });
+    if (built.kind === 'lookup-failure') {
+      await interaction.editReply({
+        content: mapClubLookupFailureMessage(built.failure),
+        embeds: [],
+        components: [],
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (built.kind === 'failure') {
+      await interaction.editReply({
+        content: built.content,
+        embeds: [],
+        components: [],
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    await interaction.editReply({
+      ...built.payload,
+      attachments: [],
+      allowedMentions: { parse: [] },
+    });
+  } catch (error) {
+    logger.error('Interactive club comparison switch failed', {
+      error: error instanceof Error ? error.message : 'unknown error',
+    });
+    await replyWithSafeError(interaction);
+  }
+}
+
+/** Handle Previous/Next buttons, Chart, overview and visual select menus. */
 export async function handleClubsComponent(interaction: CommandComponentInteraction): Promise<void> {
+  const compareAction = parseClubCompareSelectCustomId(interaction.customId);
+  if (compareAction !== null) {
+    await handleClubCompareSelection(interaction, compareAction);
+    return;
+  }
+
+  const visualAction = parseClubVisualSelectCustomId(interaction.customId);
+  if (visualAction !== null) {
+    await handleClubVisualSelection(interaction, visualAction);
+    return;
+  }
+
   const chartTag = parseClubChartCustomId(interaction.customId);
   if (chartTag !== null) {
     await handleClubChart(interaction, chartTag);

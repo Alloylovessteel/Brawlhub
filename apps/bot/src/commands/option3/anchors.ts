@@ -10,7 +10,7 @@ import {
   handleClub,
   handleClubAutocomplete,
 } from '../club.js';
-import { handleClubs } from '../clubs.js';
+import { clubsCommandData, handleClubs } from '../clubs.js';
 import { respondWithClubChoices } from '../club-utils.js';
 import {
   clubMembersCommandData,
@@ -151,7 +151,9 @@ export const clubsAnchorData = new SlashCommandBuilder()
   .addSubcommand(() =>
     subcommandWithOptions(clubCommandData, 'details', 'Show club info and member details'),
   )
-  .addSubcommand(() => bare('overview', 'Show the server’s registered club overview'))
+  .addSubcommand(() =>
+    subcommandWithOptions(clubsCommandData, 'overview', 'Show the server’s registered club overview'),
+  )
   .addSubcommand(() =>
     subcommandWithOptions(clubMembersCommandData, 'members', 'Show tracked club members'),
   )

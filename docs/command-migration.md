@@ -15,7 +15,7 @@ BrawlHub now registers **20 top-level slash commands** instead of **42**. The ch
 
 | Current command | Retired top-level command(s) now found here |
 | --- | --- |
-| `/clubs` | `/club`, `/clubs`, `/club-members`, `/club-leaderboard`, `/club-log`, `/club-history`, `/club-compare`, `/view`, `/club-overview`, `/clublogs`, `/register-club`, `/remove-club` |
+| `/clubs` | `/club`, `/clubs`, `/club-members`, `/club-leaderboard`, `/club-log`, `/club-history`, `/club-compare`, `/view`, `/club-overview`, `/clublogs`, `/register-club`, `/remove-club`; club visuals have an in-message dropdown |
 | `/me` | `/me` → `/me profile`; `/me image` posts a public player image with a clickable preset dropdown, and `/me chart` posts stored/BrawlTools charts |
 | `/brawlers` | `/brawlers`, `/brawler` |
 | `/player` | `/player-history`, `/player-battles`, `/player-clubs`, `/player-compare`, plus ranked/trophy/push/best-performance views |

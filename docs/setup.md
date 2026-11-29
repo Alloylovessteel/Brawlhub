@@ -66,6 +66,7 @@ BrawlHub always loads players, clubs, verification and reports from the official
 - `/me chart` and club chart/image styles try BrawlTools first, then fall back to locally rendered stored-data charts.
 - `/player ranked-history`, `/player trophy-seasons`, `/player push-stats` and `/player best-performance` use BrawlTools JSON when available and otherwise use stored official data.
 - `/clubs history`, `/clubs log` and `/clubs compare view:history|chart|image` add clearly labelled BrawlTools context without overwriting stored official values.
+- `/clubs overview style:image|chart`, the club details Chart button, and `/clubs compare view:…` post an in-message dropdown to switch club visuals/views without retyping the command. The menu is bound to the invoking guild and user; DMs stay component-free.
 - Club-log PNGs stay local because BrawlTools has no equivalent for the per-member roster digest.
 - Static assets fall back to `https://cdn.brawltools.net` only when BrawlAPI misses or returns its internal Brawlify fallback: player icons, club badges, brawler portraits, map art, star powers, gadgets, hypercharges and gears.
 - A successful BrawlTools image is converted to PNG and credited with `Image by BrawlTools`; JSON context is labelled as BrawlTools data.

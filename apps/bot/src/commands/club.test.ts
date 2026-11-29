@@ -499,6 +499,13 @@ describe('/clubs command', () => {
     expect(fetchClubImage).toHaveBeenCalledWith('TAG1', 1);
     expect(payload.content).toContain('Image by BrawlTools');
     expect(payload.files[0].name).toBe('brawlhub-club-TAG1-image.png');
+    expect(payload.attachments).toEqual([]);
+    const menu = payload.components[0].toJSON().components[0];
+    expect(menu.custom_id).toBe('clubs:view:guild-1:user-1:TAG1');
+    expect(menu.options).toHaveLength(3);
+    expect(menu.options.find((option: { value: string }) => option.value === 'image').default).toBe(
+      true,
+    );
   });
 
   it('falls back to a stored chart when BrawlTools has no club image', async () => {
@@ -603,8 +610,54 @@ describe('/clubs command', () => {
     );
     const payload = (interaction.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
     expect(payload.files).toHaveLength(1);
-    expect(payload.components).toEqual([]);
+    expect(payload.attachments).toEqual([]);
     expect(payload.allowedMentions).toEqual({ parse: [] });
+    const menu = payload.components[0].toJSON().components[0];
+    expect(menu.custom_id).toBe('clubs:view:guild-1:user-1:2C0Y');
+    expect(menu.options.find((option: { value: string }) => option.value === 'trophies').default).toBe(
+      true,
+    );
+  });
+
+  it('switches a posted club visual in place from the attached dropdown', async () => {
+    mocks.chartService.loadOrRenderChart.mockResolvedValue({
+      kind: 'ok',
+      image: {
+        png: Buffer.from('member-chart'),
+        fileName: 'club-activity.png',
+        width: 1200,
+        height: 700,
+        source: 'stored',
+      },
+    });
+    const interaction = selectInteraction('clubs:view:guild-1:user-1:TAG1', ['activity']);
+
+    await handleClubsComponent(interaction);
+
+    expect(interaction.deferUpdate).toHaveBeenCalledOnce();
+    expect(mocks.chartService.loadOrRenderChart).toHaveBeenCalledWith(
+      expect.objectContaining({ guildId: 'guild-1', kind: 'club', tag: 'TAG1', option: 'activity' }),
+    );
+    const payload = (interaction.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
+    expect(payload.content).toContain('Stored member history');
+    expect(payload.attachments).toEqual([]);
+    expect(payload.files[0].name).toBe('club-activity.png');
+    const menu = payload.components[0].toJSON().components[0];
+    expect(menu.custom_id).toBe('clubs:view:guild-1:user-1:TAG1');
+    expect(menu.options.find((option: { value: string }) => option.value === 'activity').default).toBe(
+      true,
+    );
+  });
+
+  it('does not let another user switch a posted club visual', async () => {
+    const interaction = selectInteraction('clubs:view:guild-1:user-1:TAG1', ['image'], 'guild-1', 'other-1');
+
+    await handleClubsComponent(interaction);
+
+    expect(mocks.chartService.loadOrRenderChart).not.toHaveBeenCalled();
+    const payload = (interaction.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
+    expect(payload.content).toBe('That control is no longer valid.');
+    expect(payload.components).toEqual([]);
   });
 
   it('ignores pagination buttons belonging to another command', async () => {
