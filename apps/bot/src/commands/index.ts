@@ -32,11 +32,14 @@ import {
   handleClubsAnchor,
   handleClubsAnchorAutocomplete,
   handleHelpAnchor,
+  handleMeAnchor,
+  handleMeAnchorAutocomplete,
   handleMembersAnchor,
   handleMembersAnchorAutocomplete,
   handlePlayerAnchor,
   handlePlayerAnchorAutocomplete,
   helpAnchorData,
+  meAnchorData,
   membersAnchorData,
   playerAnchorData,
 } from './option3/anchors.js';
@@ -53,12 +56,6 @@ import {
   handleEvents,
   handleEventsComponent,
 } from './events.js';
-import {
-  meCommandData,
-  handleMe,
-  handleMeAutocomplete,
-} from './player.js';
-import { handleMeComponent } from './me-components.js';
 import {
   leaderboardCommandData,
   handleLeaderboard,
@@ -130,10 +127,10 @@ export const commands: readonly CommandDefinition[] = [
     handleComponent: handleAnchoredComponent,
   },
   {
-    data: meCommandData,
-    handle: handleMe,
-    autocomplete: handleMeAutocomplete,
-    handleComponent: handleMeComponent,
+    data: meAnchorData,
+    handle: handleMeAnchor,
+    autocomplete: handleMeAnchorAutocomplete,
+    handleComponent: handleAnchoredComponent,
   },
   {
     data: brawlersAnchorData,

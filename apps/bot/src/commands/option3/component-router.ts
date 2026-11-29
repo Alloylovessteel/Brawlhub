@@ -39,6 +39,57 @@ export type ComponentHandler = (interaction: CommandComponentInteraction) => Pro
 /** Original custom-ID prefix -> original component handler. Never rewrite IDs. */
 export type ComponentHandlers = Readonly<Record<string, ComponentHandler>>;
 
+interface CleanPrefixRoute {
+  readonly legacyPrefix: string;
+  readonly handler: ComponentHandler;
+}
+
+/**
+ * New clean-prefix IDs are translated internally to the original custom ID so
+ * the original parser, actor/guild binding, verification and permission checks
+ * all still run on every click. The interaction itself is never rewritten.
+ */
+function withLegacyCustomId(
+  interaction: CommandComponentInteraction,
+  legacyCustomId: string,
+): CommandComponentInteraction {
+  return new Proxy(interaction, {
+    get(target, property, receiver) {
+      if (property === 'customId') return legacyCustomId;
+      const value = Reflect.get(target, property, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as CommandComponentInteraction;
+}
+
+export function createCleanPrefixComponentHandler(
+  routes: Readonly<Record<string, CleanPrefixRoute>>,
+): ComponentHandler {
+  return async (interaction) => {
+    const [, section, ...suffix] = interaction.customId.split(':');
+    const route = section === undefined ? undefined : routes[section];
+    if (route === undefined) {
+      await replyUnknownComponent(interaction);
+      return;
+    }
+    const legacyCustomId =
+      suffix.length === 0 ? route.legacyPrefix : `${route.legacyPrefix}:${suffix.join(':')}`;
+    await route.handler(withLegacyCustomId(interaction, legacyCustomId));
+  };
+}
+
+export const handlePlayerComponent = createCleanPrefixComponentHandler({
+  history: { legacyPrefix: 'player-history', handler: handlePlayerHistoryComponent },
+  battles: { legacyPrefix: 'player-battles', handler: handlePlayerBattlesComponent },
+  clubs: { legacyPrefix: 'player-clubs', handler: handlePlayerClubsComponent },
+});
+
+export const handleVerifyComponent = createCleanPrefixComponentHandler({
+  'unverify-one': { legacyPrefix: 'unverify-one', handler: handleUnverifyOneComponent },
+  'unverify-all': { legacyPrefix: 'unverify-all', handler: handleUnverifyAllComponent },
+  'delete-me': { legacyPrefix: 'delete-me', handler: handleDeleteMeComponent },
+});
+
 export const COMPONENT_HANDLERS: ComponentHandlers = {
   club: handleClubComponent,
   clubs: handleClubsComponent,
@@ -68,6 +119,8 @@ export const COMPONENT_HANDLERS: ComponentHandlers = {
   audit: handleAuditComponent,
   'remove-club': handleRemoveClubComponent,
   help: handleHelpComponent,
+  player: handlePlayerComponent,
+  verify: handleVerifyComponent,
   fn: handleFnComponent,
   auto: handleAutoComponent,
   update: handleUpdateComponent,

@@ -113,11 +113,17 @@ import {
   handleMemberSearch,
   handleMemberSearchAutocomplete,
 } from '../member-search.js';
+import { meCommandData, handleMe, handleMeAutocomplete } from '../player.js';
+import { leaderboardCommandData, handleLeaderboard } from '../leaderboard.js';
+import { eventsCommandData, handleEvents } from '../events.js';
+import { staffCommandData, handleStaff } from '../staff.js';
 import { helpCommandData, handleHelp } from '../help.js';
 import { infoCommandData, handleInfo } from '../info.js';
 import { handlePing } from '../ping.js';
 import {
+  appendSubcommands,
   groupWithSubcommands,
+  sourceOptions,
   subcommandFromSource,
   subcommandWithOptions,
 } from './option-copy.js';
@@ -160,6 +166,9 @@ export const clubsAnchorData = new SlashCommandBuilder()
   .addSubcommand(() =>
     subcommandWithOptions(clubLeaderboardCommandData, 'leaderboard', 'Show a club leaderboard'),
   )
+  .addSubcommandGroup(() =>
+    groupWithSubcommands(eventsCommandData, 'events', 'Show the live official event rotation'),
+  )
   .addSubcommand(() => subcommandWithOptions(clubLogCommandData, 'log', 'Show club activity logs'))
   .addSubcommand(() =>
     subcommandWithOptions(clubHistoryCommandData, 'history', 'Show club trophy history'),
@@ -193,6 +202,10 @@ export async function handleClubsAnchor(interaction: ChatInputCommandInteraction
   }
   if (group === 'clublogs' || group === 'logs') {
     await handleClubLogs(asLegacyChatInput(interaction, { group: null, subcommand }));
+    return;
+  }
+  if (group === 'events') {
+    await handleEvents(asLegacyChatInput(interaction, { group: null, subcommand }));
     return;
   }
 
@@ -246,6 +259,10 @@ export async function handleClubsAnchorAutocomplete(
   }
   if (group === 'clublogs' || group === 'logs') {
     await handleClubLogsAutocomplete(asLegacyAutocomplete(interaction, subcommand));
+    return;
+  }
+  if (group === 'events') {
+    await respondToAutocomplete(interaction, []);
     return;
   }
 
@@ -446,6 +463,57 @@ export async function handleBrawlersAnchorAutocomplete(
 }
 
 /* -------------------------------------------------------------------------- */
+/* /me (with absorbed /brawlers)                                                */
+/* -------------------------------------------------------------------------- */
+
+export const meAnchorData = new SlashCommandBuilder()
+  .setName('me')
+  .setDescription('Your Brawl Stars profile, images, charts and brawler statistics')
+  .addSubcommandGroup(() =>
+    groupWithSubcommands(brawlersCommandData, 'brawlers', 'Browse brawler statistics and details'),
+  );
+
+appendSubcommands(meAnchorData as never, sourceOptions(meCommandData));
+
+export async function handleMeAnchor(interaction: ChatInputCommandInteraction): Promise<void> {
+  const group = interaction.options.getSubcommandGroup(false);
+  const subcommand = interaction.options.getSubcommand(false);
+
+  if (group === 'brawlers' || group === 'brawler') {
+    if (subcommand === 'detail') {
+      await handleBrawler(asLegacyChatInput(interaction, { group: null, subcommand: 'detail' }));
+      return;
+    }
+    if (subcommand === 'list') {
+      await handleBrawlers(asLegacyChatInput(interaction, { group: null, subcommand: 'list' }));
+      return;
+    }
+    await replyUnknown(interaction, '/me brawlers');
+    return;
+  }
+
+  await handleMe(interaction);
+}
+
+export async function handleMeAnchorAutocomplete(
+  interaction: AutocompleteInteraction,
+): Promise<void> {
+  const group = interaction.options.getSubcommandGroup(false);
+  const subcommand = interaction.options.getSubcommand(false);
+
+  if (group === 'brawlers' || group === 'brawler') {
+    if (subcommand === 'detail' || subcommand === 'list') {
+      await handleBrawlersAutocomplete(asLegacyAutocomplete(interaction, subcommand));
+      return;
+    }
+    await respondToAutocomplete(interaction, []);
+    return;
+  }
+
+  await handleMeAutocomplete(interaction);
+}
+
+/* -------------------------------------------------------------------------- */
 /* /members                                                                    */
 /* -------------------------------------------------------------------------- */
 
@@ -537,10 +605,31 @@ export const helpAnchorData = new SlashCommandBuilder()
   .addSubcommand(() => bare('directory', 'List the available commands'))
   .addSubcommand(() => bare('about', 'Explain BrawlHub, its sources and limitations'))
   .addSubcommand(() => bare('status', 'Show safe public operational status'))
-  .addSubcommand(() => bare('ping', 'Check that the bot is online'));
+  .addSubcommand(() => bare('ping', 'Check that the bot is online'))
+  .addSubcommandGroup((group) =>
+    group
+      .setName('staff')
+      .setDescription('Show BrawlHub staff information')
+      .addSubcommand(() => bare('overview', 'Show the public staff overview'))
+      .addSubcommand(() =>
+        subcommandFromSource(
+          staffCommandData,
+          'list',
+          'list',
+          'List registered BrawlHub staff (authorised staff only)',
+        ),
+      ),
+  );
 
 export async function handleHelpAnchor(interaction: ChatInputCommandInteraction): Promise<void> {
+  const group = interaction.options.getSubcommandGroup(false);
   const subcommand = interaction.options.getSubcommand(false);
+
+  if (group === 'staff') {
+    await handleStaff(asLegacyChatInput(interaction, { group: null, subcommand }));
+    return;
+  }
+
   switch (subcommand) {
     case 'directory':
       await handleHelp(asLegacyChatInput(interaction, { subcommand: null }));

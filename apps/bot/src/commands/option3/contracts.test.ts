@@ -1,4 +1,5 @@
 import type { AutocompleteInteraction, ChatInputCommandInteraction } from 'discord.js';
+import type { CommandComponentInteraction } from '../../discord/interactions.js';
 import { describe, expect, it, vi } from 'vitest';
 import { commands, pendingCommands } from '../index';
 import { handleClubComponent } from '../club';
@@ -39,6 +40,7 @@ import {
   brawlersAnchorData,
   clubsAnchorData,
   helpAnchorData,
+  meAnchorData,
   membersAnchorData,
   playerAnchorData,
 } from './anchors';
@@ -46,6 +48,9 @@ import { tagSetCommandData, verifyAnchorData } from './verify-anchor';
 import {
   COMPONENT_HANDLERS,
   LEGACY_COMPONENT_ALIASES,
+  createCleanPrefixComponentHandler,
+  handlePlayerComponent,
+  handleVerifyComponent,
   hasComponentHandler,
   resolveLegacyComponentCommand,
 } from './component-router';
@@ -142,6 +147,17 @@ describe('Option 3 registry contract', () => {
       );
     }
   });
+
+  it('exposes the low-risk folded panels on their destination anchors', () => {
+    const names = (data: { toJSON: () => { options?: unknown } }): string[] =>
+      ((data.toJSON().options ?? []) as readonly { readonly name: string }[]).map(
+        (option) => option.name,
+      );
+
+    expect(names(meAnchorData)).toContain('brawlers');
+    expect(names(clubsAnchorData)).toContain('events');
+    expect(names(helpAnchorData)).toContain('staff');
+  });
 });
 
 describe('Option 3 legacy component contract', () => {
@@ -192,6 +208,8 @@ describe('Option 3 legacy component contract', () => {
       'audit',
       'remove-club',
       'help',
+      'player',
+      'verify',
       'fn',
       'auto',
       'update',
@@ -231,10 +249,62 @@ describe('Option 3 legacy component contract', () => {
       audit: handleAuditComponent,
       'remove-club': handleRemoveClubComponent,
       help: handleHelpComponent,
+      player: handlePlayerComponent,
+      verify: handleVerifyComponent,
       fn: handleFnComponent,
       auto: handleAutoComponent,
       update: handleUpdateComponent,
     });
+  });
+});
+
+describe('clean component prefixes', () => {
+  function component(customId: string): CommandComponentInteraction {
+    return {
+      customId,
+      guildId: 'guild-1',
+      user: { id: 'user-1' },
+      reply: vi.fn(async () => undefined),
+    } as unknown as CommandComponentInteraction;
+  }
+
+  it('translates player:<section>:... to the original handler and custom ID', async () => {
+    const handler = vi.fn(async (_interaction: CommandComponentInteraction) => undefined);
+    const route = createCleanPrefixComponentHandler({
+      history: { legacyPrefix: 'player-history', handler: handler as never },
+    });
+    const interaction = component('player:history:page:2:#PLAYERTAG');
+
+    await route(interaction);
+
+    expect(handler).toHaveBeenCalledOnce();
+    expect((handler.mock.calls[0]?.[0] as CommandComponentInteraction).customId).toBe(
+      'player-history:page:2:#PLAYERTAG',
+    );
+    expect(interaction.customId).toBe('player:history:page:2:#PLAYERTAG');
+  });
+
+  it('translates verify:<section>:... to the original handler and custom ID', async () => {
+    const handler = vi.fn(async (_interaction: CommandComponentInteraction) => undefined);
+    const route = createCleanPrefixComponentHandler({
+      'delete-me': { legacyPrefix: 'delete-me', handler: handler as never },
+    });
+
+    await route(component('verify:delete-me:confirm:nonce-1'));
+
+    expect((handler.mock.calls[0]?.[0] as CommandComponentInteraction).customId).toBe(
+      'delete-me:confirm:nonce-1',
+    );
+  });
+
+  it('replies instead of silently dropping an unknown clean section', async () => {
+    const interaction = component('player:unknown:page:2');
+
+    await handlePlayerComponent(interaction);
+
+    expect(interaction.reply).toHaveBeenCalledWith(
+      expect.objectContaining({ flags: 64 }),
+    );
   });
 });
 
@@ -389,12 +459,13 @@ describe('Option 3 anchor option preservation', () => {
     expect(optionNamed(tagSetOptions, 'reason').required).toBe(false);
   });
 
-  it('builds the help anchor from the retired help, info and ping commands', () => {
+  it('builds the help anchor from the retired help, info, ping and staff commands', () => {
     expect(optionsOf(helpAnchorData).map((option) => option.name)).toEqual([
       'directory',
       'about',
       'status',
       'ping',
+      'staff',
     ]);
   });
 

@@ -71,6 +71,12 @@ const LEGACY_CUSTOM_IDS: readonly {
   { customId: `settings:setup:${NONCE}:menu`, prefix: 'settings', anchor: 'settings' },
   { customId: `audit:page:2`, prefix: 'audit', anchor: 'audit' },
   { customId: `help:page:2`, prefix: 'help', anchor: 'help' },
+  {
+    customId: `player:history:page:2:#PLAYERTAG`,
+    prefix: 'player',
+    anchor: 'player',
+  },
+  { customId: `verify:delete-me:confirm:${NONCE}`, prefix: 'verify', anchor: 'verify' },
   { customId: `fn:me:${GUILD_ID}`, prefix: 'fn', anchor: 'fn' },
   { customId: `auto:guide:${GUILD_ID}`, prefix: 'auto', anchor: 'auto' },
   { customId: `update:run:${GUILD_ID}`, prefix: 'update', anchor: 'update' },
