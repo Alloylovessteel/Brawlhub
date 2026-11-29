@@ -111,7 +111,7 @@ All sync-derived writes are upserts with conflict handling so repeated runs conv
 | Verified identity and configuration | Main/alt accounts, Discord identity links, admin authorization and guild-scoped settings | Available |
 | Sync and club operations | Official API sync, registered guild clubs, club commands, overview toggles, club logs and scheduled reports | Available |
 | Player and history views | Player profiles, trophy/membership history, official battle-log history in bot and web, scoped history RLS | Available |
-| Ranked roles and automation | Ranked-role commands (`/fn`), `/auto setup`, and full `/update` refresh | Available |
+| Ranked roles and automation | Ranked-role commands (`/fn`), `/settings automation setup`, and full `/settings refresh-roles` refresh | Available |
 | Bot presentation | Static player icons, club badges and brawler portraits | Available (bot only) |
 
 Every capability keeps reads and writes inside the invoking Discord guild. Player and club statistics, rosters and battle logs come only from the official Brawl Stars API or stored official snapshots; BrawlAPI supplies static metadata and assets only.

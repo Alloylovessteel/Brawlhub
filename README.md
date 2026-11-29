@@ -2,7 +2,7 @@
 
 BrawlHub is a private website and Discord bot for managing **11–20 Brawl Stars clubs from one Discord server**. It reads club and roster data from the official Brawl Stars API, stores it in Supabase, and presents real rosters, membership history, trophy progression and sync health in a Next.js dashboard.
 
-Current status: **all planned bot and website foundations are in place**, including official-API sync, guild-scoped history and ranked roles, polished bot embeds/assets, public `/me image` player cards with a BrawlTools-style `mode` dropdown, full-page club-log PNG posts, guild-scoped operator notices, and a consolidated 20-command slash interface. The website and bot work with real clubs you register and synchronise from the official Brawl Stars API. Player profiles, trophy history, membership history, collected battle history and ranked roles are guild-scoped; no placeholder clubs, players or historical records are generated.
+Current status: **all planned bot and website foundations are in place**, including official-API sync, guild-scoped history and ranked roles, polished bot embeds/assets, public `/me image` player cards with a BrawlTools-style `mode` dropdown, full-page club-log PNG posts, guild-scoped operator notices, and a consolidated 9-command slash interface: `/clubs`, `/me`, `/player`, `/members`, `/verify`, `/fn`, `/settings`, `/competition` and `/help`. Image generation tries BrawlTools first and falls back to stored official/local data; official sync data stays primary, and club-log PNGs are rendered locally from stored history only. The website and bot work with real clubs you register and synchronise from the official Brawl Stars API. Player profiles, trophy history, membership history, collected battle history and ranked roles are guild-scoped; no placeholder clubs, players or historical records are generated.
 
 ## Architecture
 
@@ -133,7 +133,7 @@ Rules:
 - Unconfigured Discord roles never grant BrawlHub permissions.
 - Verified guild members with no elevated role receive `member` for each registered club.
 - Manual grants made in the admin interface persist across future Discord logins.
-- Guild-scoped **custom BrawlHub roles** are separate from the four built-in roles. Create them under `/dashboard/admin` → **Custom roles**, tick the individual permissions they grant, and map Discord role IDs to them there. Built-in mappings keep their existing highest-role precedence; matched custom roles add their selected permissions. Custom roles affect bot command authorization in that guild only and do not change stored website roles, `/staff list`, competition or moderation resolvers.
+- Guild-scoped **custom BrawlHub roles** are separate from the four built-in roles. Create them under `/dashboard/admin` → **Custom roles**, tick the individual permissions they grant, and map Discord role IDs to them there. Built-in mappings keep their existing highest-role precedence; matched custom roles add their selected permissions. Custom roles affect bot command authorization in that guild only and do not change stored website roles, `/help staff list`, competition or moderation resolvers.
 
 ### 7. Start the website
 
