@@ -19,6 +19,12 @@ export interface TrophyRange {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/**
+ * A baseline snapshot must be close to the window boundary. Eight default
+ * 15-minute sync intervals is enough to absorb a brief outage without turning
+ * a week-old snapshot into a fake "today" gain.
+ */
+const BASELINE_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 
 function finiteNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
@@ -66,7 +72,13 @@ function baselineTrophies(
   let baseline: number | null = null;
   for (const snapshot of snapshots) {
     const capturedMs = Date.parse(snapshot.capturedAt);
-    if (Number.isNaN(capturedMs) || capturedMs > boundaryMs) continue;
+    if (
+      Number.isNaN(capturedMs) ||
+      capturedMs > boundaryMs ||
+      boundaryMs - capturedMs > BASELINE_MAX_AGE_MS
+    ) {
+      continue;
+    }
     const trophies = finiteNumber(snapshot.trophies);
     if (trophies !== null) baseline = trophies;
   }
@@ -86,8 +98,10 @@ function deltaFrom(
 
 /**
  * Calculate snapshot-backed trophy deltas. A value is returned only when there is
- * a snapshot at or before the window boundary and a current value inside the window.
- * Season requires an explicit, valid `BRAWL_SEASON_START_ISO` value.
+ * a recent snapshot at or just before the window boundary and a current value
+ * inside the window. Baselines older than two hours are unknown, so outages and
+ * tracking gaps cannot be reported as a single day's or week's gain. Season
+ * requires an explicit, valid `BRAWL_SEASON_START_ISO` value.
  */
 export function calculateTrophyProgression(input: {
   readonly snapshots: readonly ClubSnapshot[];

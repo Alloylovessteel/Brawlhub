@@ -445,7 +445,7 @@ describe('advanced club loaders', () => {
       [2, 'Q8VR'],
     ]);
     expect(result.value.entries[0]?.trophies).toBe(1000);
-    expect(result.value.entries[0]?.progression).toEqual({ today: 100, week: 100, season: 200 });
+    expect(result.value.entries[0]?.progression).toEqual({ today: null, week: 100, season: 200 });
     expect(mocks.createBrawlStarsClient).not.toHaveBeenCalled();
     expect(mocks.getSharedBrawlStarsClient).not.toHaveBeenCalled();
   });
@@ -471,7 +471,7 @@ describe('advanced club loaders', () => {
     expect(all.value.change).toEqual({ trophies: 200, averageTrophies: 200, memberCount: 0 });
     expect(all.value.latestSnapshotAt).toBe('2026-11-18T06:00:00.000Z');
     expect(all.value.rangeStart).toBe('2026-11-01T00:00:00.000Z');
-    expect(all.value.progression).toEqual({ today: 100, week: 100, season: 200 });
+    expect(all.value.progression).toEqual({ today: null, week: 100, season: 200 });
     expect(week.value.membershipChanges.map((change) => change.detectedAt)).toEqual([
       '2026-11-17T12:00:00.000Z',
     ]);

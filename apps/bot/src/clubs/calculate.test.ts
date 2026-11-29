@@ -89,6 +89,57 @@ describe('club calculations', () => {
     ).toEqual({ today: null, week: null, season: null });
   });
 
+  it('omits progression when the only baseline snapshot is stale', () => {
+    const now = new Date('2026-11-18T12:00:00.000Z');
+    const snapshots = [snapshot('2026-10-29T00:00:00.000Z', 40_000)];
+
+    expect(
+      calculateTrophyProgression({
+        snapshots,
+        currentTrophies: 41_000,
+        currentAt: now.toISOString(),
+        now,
+        seasonStartIso: '2026-11-05T08:00:00.000Z',
+      }),
+    ).toEqual({ today: null, week: null, season: null });
+  });
+
+  it('applies baseline staleness independently to each window boundary', () => {
+    const now = new Date('2026-11-18T12:00:00.000Z');
+    const snapshots = [snapshot('2026-11-17T23:30:00.000Z', 1200)];
+
+    expect(
+      calculateTrophyProgression({
+        snapshots,
+        currentTrophies: 1300,
+        currentAt: now.toISOString(),
+        now,
+      }),
+    ).toEqual({ today: 100, week: null, season: null });
+  });
+
+  it('accepts a baseline exactly two hours before the boundary and rejects older ones', () => {
+    const now = new Date('2026-11-18T12:00:00.000Z');
+
+    expect(
+      calculateTrophyProgression({
+        snapshots: [snapshot('2026-11-17T22:00:00.000Z', 1200)],
+        currentTrophies: 1300,
+        currentAt: now.toISOString(),
+        now,
+      }).today,
+    ).toBe(100);
+
+    expect(
+      calculateTrophyProgression({
+        snapshots: [snapshot('2026-11-17T21:59:59.000Z', 1200)],
+        currentTrophies: 1300,
+        currentAt: now.toISOString(),
+        now,
+      }).today,
+    ).toBeNull();
+  });
+
   it('omits season progression when no season boundary is configured', () => {
     const now = new Date('2026-11-18T12:00:00.000Z');
     const snapshots = [snapshot('2026-11-01T00:00:00.000Z', 1000)];

@@ -47,7 +47,7 @@ Variables (from `.env.example`):
 | Discord | `OVERVIEW_INTERVAL_MINUTES` | Club stats overview refresh cadence (default `30`, clamped to `1`–`1440`). The channel is set per guild with `/settings set-overview-channel`. |
 | Discord | `CLUB_LOGS_INTERVAL_MINUTES` | Members & Roles event-log poll cadence (default `5`, clamped to `1`–`1440`). Trophy digests are polled separately every 60s and posted once per completed window. Channels and periods are set per guild with `/clubs clublogs add`. |
 | Discord | `CLUB_LOGS_PERIOD` | Legacy global period setting; unused. Choose periods per subscription with `/clubs clublogs add ... period:...`. |
-| Brawl Stars | `BRAWL_SEASON_START_ISO` | Real UTC season start used for Season trophy progression (e.g. `2026-11-05T08:00:00.000Z`). Omit to hide Season data. |
+| Brawl Stars | `BRAWL_SEASON_START_ISO` | Real UTC season start used for Season trophy progression (e.g. `2026-11-05T08:00:00.000Z`). Omit to hide Season data. All progression windows require a stored baseline snapshot within two hours of their boundary; older baselines are shown as unknown. |
 | Brawl Stars | `BRAWL_SEASON_END_ISO` | Real UTC season reset used only to time the completed-season trophy digest (e.g. `2026-12-03T08:00:00.000Z`). Later seasons are inferred from the interval. |
 | Discord | `DISCORD_TOKEN` | Bot token (server-side only). |
 | Discord | `DISCORD_CLIENT_ID` | Discord application ID. |
