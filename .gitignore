@@ -4,9 +4,9 @@ dist/
 coverage/
 *.tsbuildinfo
 .env
-.env.local
-.env.*.local
+.env.*
 !.env.example
+!.env.test.example
 npm-debug.log*
 *.log
 .DS_Store
