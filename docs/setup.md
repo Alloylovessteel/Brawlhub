@@ -61,6 +61,7 @@ Only `NEXT_PUBLIC_*` is exposed to browsers. Keep every other value server-side.
 
 BrawlHub always loads players, clubs, verification and reports from the official Brawl Stars API or stored official snapshots first. BrawlTools is only layered on top:
 
+- `/me image` posts an in-message dropdown so the invoking user can switch presets without retyping the command; the menu is bound to that Discord user and rechecks verification on every click. DMs keep the existing component-free reply.
 - `/me image` presets try BrawlTools first: profile → Classic Player, brawler → Detailed Brawler, rank → Brawler Ranks, trophies → Brawler Trophy, highest → Highest Trophy, season → Season Progress, history/last_matches → Last Matches, win_rate → Current Win Rate, match_card → Match Card.
 - `/me chart` and club chart/image styles try BrawlTools first, then fall back to locally rendered stored-data charts.
 - `/player ranked-history`, `/player trophy-seasons`, `/player push-stats` and `/player best-performance` use BrawlTools JSON when available and otherwise use stored official data.

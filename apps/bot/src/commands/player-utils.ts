@@ -40,30 +40,32 @@ export function isPlayerHistoryPeriod(value: string): value is HistoryPeriod {
 export const playerPaginationStateForTag = paginationStateForTag;
 export const playerTagFromPaginationState = tagFromPaginationState;
 
+/** Convert a failed player lookup into a safe message, or null if unsupported. */
+export function playerLookupFailureMessage(failure: PlayerLookupFailure): string | null {
+  switch (failure.kind) {
+    case 'invalid-tag':
+      return INVALID_PLAYER_TAG_MESSAGE;
+    case 'not-found':
+      return `Player #${failure.tag} was not found in BrawlHub data or the official API.`;
+    case 'api-unavailable':
+      return (
+        `Player #${failure.tag} could not be verified right now (API issue: ${failure.issue}). ` +
+        'No valid stored profile was available to show.'
+      );
+    case 'same-player':
+      return 'Choose two different players to compare.';
+    default:
+      return null;
+  }
+}
+
 /** Reply with a safe message for a failed player lookup. */
 export async function replyPlayerLookupFailure(
   interaction: ChatInputCommandInteraction,
   failure: PlayerLookupFailure,
 ): Promise<boolean> {
-  let content: string | null = null;
-  switch (failure.kind) {
-    case 'invalid-tag':
-      content = INVALID_PLAYER_TAG_MESSAGE;
-      break;
-    case 'not-found':
-      content = `Player #${failure.tag} was not found in BrawlHub data or the official API.`;
-      break;
-    case 'api-unavailable':
-      content =
-        `Player #${failure.tag} could not be verified right now (API issue: ${failure.issue}). ` +
-        'No valid stored profile was available to show.';
-      break;
-    case 'same-player':
-      content = 'Choose two different players to compare.';
-      break;
-    default:
-      return false;
-  }
+  const content = playerLookupFailureMessage(failure);
+  if (content === null) return false;
 
   if (interaction.deferred) {
     await interaction.editReply({ content, embeds: [], components: [], allowedMentions: { parse: [] } });

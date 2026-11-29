@@ -198,10 +198,31 @@ describe('/me image', () => {
 
     const reply = payload(interaction);
     expect(reply.flags).toBeUndefined();
-    expect(reply.components).toEqual([]);
+    expect(reply.components).toHaveLength(1);
+    expect(reply.components[0].components[0].data.custom_id).toBe(
+      'me:image:2C0Y:983248496884875286',
+    );
+    expect(reply.attachments).toEqual([]);
     expect(reply.files).toHaveLength(1);
     expect(reply.files[0].name).toBe('brawlhub-2C0Y.png');
     expect(reply.content).toContain('Alpha');
+  });
+
+  it('adds an in-message preset picker with the current view selected', async () => {
+    const interaction = chatInteraction({ tag: '#2c0y', mode: 'season' });
+
+    await handleMeImage(interaction);
+
+    const menu = payload(interaction).components[0].toJSON().components[0];
+    expect(menu.custom_id).toBe('me:image:2C0Y:983248496884875286');
+    expect(menu.placeholder).toBe('Switch player card view');
+    expect(menu.options).toHaveLength(10);
+    expect(menu.options.find((option: { value: string }) => option.value === 'season').default).toBe(
+      true,
+    );
+    expect(
+      menu.options.filter((option: { default?: boolean }) => option.default === true),
+    ).toHaveLength(1);
   });
 
   it('uses the BrawlTools image with credit when the optional enhancer succeeds', async () => {

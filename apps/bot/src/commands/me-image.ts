@@ -1,5 +1,10 @@
 import { createLogger } from '@brawlhub/logging';
-import { AttachmentBuilder, type ChatInputCommandInteraction } from 'discord.js';
+import {
+  ActionRowBuilder,
+  AttachmentBuilder,
+  type ChatInputCommandInteraction,
+  StringSelectMenuBuilder,
+} from 'discord.js';
 import {
   brawlToolsImageOptionForMode,
   createBrawlToolsClient,
@@ -28,9 +33,11 @@ import type {
   PlayerBattleRecord,
   PlayerBrawler,
   PlayerBrawlerDetail,
+  PlayerLookupFailure,
 } from '../players/types';
 import { listLinkedAccounts, type LinkedAccountView } from '../verification/index.js';
-import { DEFAULT_ME_IMAGE_MODE, isMeImageMode } from './me-image-modes.js';
+import { DEFAULT_ME_IMAGE_MODE, isMeImageMode, type MeImageMode } from './me-image-modes.js';
+import { meImageSelectRow } from './me-image-select.js';
 import { meTagErrorMessage, resolveMeTag } from './me-utils.js';
 import { replyPlayerLookupFailure } from './player-utils';
 
@@ -207,6 +214,174 @@ function toCardBrawler(detail: PlayerBrawlerDetail): PlayerBrawler | null {
   };
 }
 
+export interface MeImageInput {
+  readonly guildId: string | null;
+  readonly userId: string;
+  readonly tag: string;
+  readonly mode: MeImageMode;
+  readonly now?: Date;
+}
+
+export interface MeImageReply {
+  readonly content: string;
+  readonly files: readonly AttachmentBuilder[];
+  readonly components: readonly ActionRowBuilder<StringSelectMenuBuilder>[];
+}
+
+export type MeImageBuildResult =
+  | { readonly kind: 'ok'; readonly payload: MeImageReply }
+  | { readonly kind: 'lookup-failure'; readonly failure: PlayerLookupFailure };
+
+/**
+ * Build one public player image card. Both the slash command and the attached
+ * dropdown use this path, so official data and verification rules stay shared.
+ */
+export async function buildMeImageReply(input: MeImageInput): Promise<MeImageBuildResult> {
+  const now = input.now ?? new Date();
+  const [profileResult, linkedAccounts, brawlerResult] = await Promise.all([
+    loadPlayerProfile({ tag: input.tag, guildId: input.guildId, now }),
+    listLinkedAccounts(input.userId).catch(() => null),
+    loadPlayerBrawlers({ tag: input.tag, guildId: input.guildId, now }).catch(() => null),
+  ]);
+  if (profileResult.kind !== 'ok') {
+    return { kind: 'lookup-failure', failure: profileResult };
+  }
+
+  const profile = profileResult.value;
+  const details = brawlerResult?.kind === 'ok' ? brawlerResult.value.brawlers : [];
+  const brawlerIds = new Map(details.map((brawler) => [brawler.name, brawler.id] as const));
+  const fullBrawlers = details
+    .map(toCardBrawler)
+    .filter((brawler): brawler is PlayerBrawler => brawler !== null);
+  // The profile view only carries eight brawlers. Every preset uses the full
+  // official brawler list when available so counts and grids are accurate.
+  const cardBrawlers = fullBrawlers.length > 0 ? fullBrawlers : profile.brawlers;
+  const topBrawlers = [...cardBrawlers]
+    .sort((left, right) => right.trophies - left.trophies)
+    .slice(0, 3);
+  const [playerIconUrl, ...brawlerPortraitUrls] = await Promise.all([
+    resolvePlayerIconUrl(profile.player.iconId),
+    ...topBrawlers.map((brawler) =>
+      resolveBrawlerPortraitUrl(brawler.name, { brawlerId: brawlerIds.get(brawler.name) ?? null }),
+    ),
+  ]);
+
+  let assets: PlayerCardAssets = {
+    playerIconUrl,
+    brawlerPortraitUrls,
+    badges: badgesFor(linkedAccounts, profile.player.tag),
+  };
+  let options: PlayerCardOptions = { mode: input.mode, brawlers: cardBrawlers, now };
+
+  if (
+    input.mode === 'season' ||
+    input.mode === 'win_rate' ||
+    input.mode === 'match_card' ||
+    input.mode === 'last_matches'
+  ) {
+    const config = getBotConfig();
+    const seasonWindow = {
+      start: config.seasonStartIso ?? null,
+      end: config.seasonEndIso ?? null,
+    };
+    let snapshots: readonly PlayerSnapshotPoint[] = [];
+    let battles: readonly PlayerBattleRecord[] = [];
+    let modeStats: readonly ModeWinStat[] = [];
+    let historySummary: PlayerHistorySummary | null = null;
+
+    // Stored history is guild-scoped. Without a guild we can only show the
+    // official current trophy point, never cross-guild graph data.
+    if (input.guildId !== null) {
+      const history = await loadHistoryData(input.tag, input.guildId, 'all', now);
+      const battleData = await loadBattleData(
+        input.tag,
+        input.guildId,
+        now,
+        seasonWindow,
+        history.snapshots,
+      );
+      snapshots = history.snapshots;
+      battles = battleData.battles;
+      modeStats = battleData.modeStats;
+      historySummary = history.summary;
+    }
+
+    options = {
+      mode: input.mode,
+      brawlers: cardBrawlers,
+      now,
+      seasonWindow,
+      snapshots,
+      battles,
+      modeStats,
+      history: historySummary,
+    };
+  } else if (input.mode === 'history') {
+    const history = await loadHistoryData(input.tag, input.guildId, '30d', now);
+    options = {
+      mode: input.mode,
+      brawlers: cardBrawlers,
+      now,
+      history: history.summary,
+      snapshots: history.snapshots,
+    };
+  } else if (
+    input.mode === 'brawler' ||
+    input.mode === 'rank' ||
+    input.mode === 'trophies' ||
+    input.mode === 'highest'
+  ) {
+    const topName = topBrawlers[0]?.name;
+    const detail = topName === undefined ? null : details.find((brawler) => brawler.name === topName) ?? null;
+    options = {
+      ...options,
+      ...(input.mode === 'brawler' ? { brawlerDetail: detail } : {}),
+    };
+    assets = {
+      ...assets,
+      allBrawlerPortraitUrls: await resolveModePortraits(cardBrawlers, brawlerIds),
+    };
+  }
+
+  // Official data is always loaded first above. BrawlTools is only a best-effort
+  // image enhancement; any failure (including quota limits) keeps the old local
+  // card as the final fallback.
+  const brawlToolsOption = brawlToolsImageOptionForMode(input.mode);
+  const brawlToolsImage =
+    brawlToolsOption === null
+      ? null
+      : await createBrawlToolsClient().fetchPlayerImage(input.tag, brawlToolsOption);
+
+  let image: Buffer;
+  let imageCredit = '';
+  if (brawlToolsImage !== null) {
+    image = brawlToolsImage;
+    imageCredit = ' • Image by BrawlTools';
+  } else {
+    image = await buildPlayerCardImage(profile, assets, options);
+  }
+
+  const clean = cleanTag(profile.player.tag);
+  const fileName =
+    input.mode === 'profile' ? `brawlhub-${clean}.png` : `brawlhub-${clean}-${input.mode}.png`;
+  const label =
+    input.mode === 'profile'
+      ? 'Player card'
+      : input.mode === 'season'
+        ? 'Season progress'
+        : `${input.mode.replaceAll('_', ' ')} card`;
+  const selector = input.guildId === null ? null : meImageSelectRow(input.tag, input.userId, input.mode);
+
+  return {
+    kind: 'ok',
+    payload: {
+      content: `${label} for ${escapeMarkdown(profile.player.name)} (\`#${profile.player.tag}\`)${imageCredit}`,
+      files: [new AttachmentBuilder(image, { name: fileName })],
+      components: selector === null ? [] : [selector],
+    },
+  };
+}
+
 /** Post a public BrawlTools-style player image card for the resolved player. */
 export async function handleMeImage(interaction: ChatInputCommandInteraction): Promise<void> {
   await interaction.deferReply();
@@ -224,130 +399,21 @@ export async function handleMeImage(interaction: ChatInputCommandInteraction): P
   }
 
   try {
-    const now = new Date();
-    const [profileResult, linkedAccounts, brawlerResult] = await Promise.all([
-      loadPlayerProfile({ tag: resolved.tag, guildId: interaction.guildId, now }),
-      listLinkedAccounts(interaction.user.id).catch(() => null),
-      loadPlayerBrawlers({ tag: resolved.tag, guildId: interaction.guildId, now }).catch(() => null),
-    ]);
-    if (profileResult.kind !== 'ok') {
-      await replyPlayerLookupFailure(interaction, profileResult);
+    const built = await buildMeImageReply({
+      guildId: interaction.guildId,
+      userId: interaction.user.id,
+      tag: resolved.tag,
+      mode,
+    });
+    if (built.kind === 'lookup-failure') {
+      await replyPlayerLookupFailure(interaction, built.failure);
       return;
     }
-
-    const profile = profileResult.value;
-    const details = brawlerResult?.kind === 'ok' ? brawlerResult.value.brawlers : [];
-    const brawlerIds = new Map(details.map((brawler) => [brawler.name, brawler.id] as const));
-    const fullBrawlers = details
-      .map(toCardBrawler)
-      .filter((brawler): brawler is PlayerBrawler => brawler !== null);
-    // The profile view only carries eight brawlers. Every preset uses the full
-    // official brawler list when available so counts and grids are accurate.
-    const cardBrawlers = fullBrawlers.length > 0 ? fullBrawlers : profile.brawlers;
-    const topBrawlers = [...cardBrawlers]
-      .sort((left, right) => right.trophies - left.trophies)
-      .slice(0, 3);
-    const [playerIconUrl, ...brawlerPortraitUrls] = await Promise.all([
-      resolvePlayerIconUrl(profile.player.iconId),
-      ...topBrawlers.map((brawler) =>
-        resolveBrawlerPortraitUrl(brawler.name, { brawlerId: brawlerIds.get(brawler.name) ?? null }),
-      ),
-    ]);
-
-    let assets: PlayerCardAssets = {
-      playerIconUrl,
-      brawlerPortraitUrls,
-      badges: badgesFor(linkedAccounts, profile.player.tag),
-    };
-    let options: PlayerCardOptions = { mode, brawlers: cardBrawlers, now };
-
-    if (mode === 'season' || mode === 'win_rate' || mode === 'match_card' || mode === 'last_matches') {
-      const config = getBotConfig();
-      const seasonWindow = {
-        start: config.seasonStartIso ?? null,
-        end: config.seasonEndIso ?? null,
-      };
-      let snapshots: readonly PlayerSnapshotPoint[] = [];
-      let battles: readonly PlayerBattleRecord[] = [];
-      let modeStats: readonly ModeWinStat[] = [];
-      let historySummary: PlayerHistorySummary | null = null;
-
-      // Stored history is guild-scoped. Without a guild we can only show the
-      // official current trophy point, never cross-guild graph data.
-      if (interaction.guildId !== null) {
-        const history = await loadHistoryData(resolved.tag, interaction.guildId, 'all', now);
-        const battleData = await loadBattleData(
-          resolved.tag,
-          interaction.guildId,
-          now,
-          seasonWindow,
-          history.snapshots,
-        );
-        snapshots = history.snapshots;
-        battles = battleData.battles;
-        modeStats = battleData.modeStats;
-        historySummary = history.summary;
-      }
-
-      options = {
-        mode,
-        brawlers: cardBrawlers,
-        now,
-        seasonWindow,
-        snapshots,
-        battles,
-        modeStats,
-        history: historySummary,
-      };
-    } else if (mode === 'history') {
-      const history = await loadHistoryData(resolved.tag, interaction.guildId, '30d', now);
-      options = { mode, brawlers: cardBrawlers, now, history: history.summary, snapshots: history.snapshots };
-    } else if (mode === 'brawler' || mode === 'rank' || mode === 'trophies' || mode === 'highest') {
-      const topName = topBrawlers[0]?.name;
-      const detail = topName === undefined ? null : details.find((brawler) => brawler.name === topName) ?? null;
-      options = {
-        ...options,
-        ...(mode === 'brawler' ? { brawlerDetail: detail } : {}),
-      };
-      assets = {
-        ...assets,
-        allBrawlerPortraitUrls: await resolveModePortraits(cardBrawlers, brawlerIds),
-      };
-    }
-
-    // Official data is always loaded first above. BrawlTools is only a best-effort
-    // image enhancement; any failure (including quota limits) keeps the old local
-    // card as the final fallback.
-    const brawlToolsOption = brawlToolsImageOptionForMode(mode);
-    const brawlToolsImage =
-      brawlToolsOption === null
-        ? null
-        : await createBrawlToolsClient().fetchPlayerImage(resolved.tag, brawlToolsOption);
-
-    let image: Buffer;
-    let imageCredit = '';
-    if (brawlToolsImage !== null) {
-      image = brawlToolsImage;
-      imageCredit = ' • Image by BrawlTools';
-    } else {
-      image = await buildPlayerCardImage(profile, assets, options);
-    }
-
-    const clean = cleanTag(profile.player.tag);
-    const fileName = mode === 'profile' ? `brawlhub-${clean}.png` : `brawlhub-${clean}-${mode}.png`;
-    const label =
-      mode === 'profile'
-        ? 'Player card'
-        : mode === 'season'
-          ? 'Season progress'
-          : `${mode.replaceAll('_', ' ')} card`;
-
-    const attachment = new AttachmentBuilder(image, { name: fileName });
+    // Remove the previous attachment before adding the freshly rendered PNG;
+    // otherwise repeated dropdown clicks would stack images on one message.
     await interaction.editReply({
-      content: `${label} for ${escapeMarkdown(profile.player.name)} (\`#${profile.player.tag}\`)${imageCredit}`,
-      files: [attachment],
-      // Image cards are public in the channel and never carry components.
-      components: [],
+      ...built.payload,
+      attachments: [],
       allowedMentions: { parse: [] },
     });
   } catch (error) {

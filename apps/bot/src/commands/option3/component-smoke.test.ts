@@ -44,6 +44,7 @@ const LEGACY_CUSTOM_IDS: readonly {
   { customId: `remove-club:cancel:${NONCE}`, prefix: 'remove-club', anchor: 'clubs' },
   { customId: `me:section:summary:${NONCE}`, prefix: 'me', anchor: 'me' },
   { customId: `me:page:2:${NONCE}`, prefix: 'me', anchor: 'me' },
+  { customId: 'me:image:2C0Y:983248496884875286', prefix: 'me', anchor: 'me' },
   {
     customId: `player-history:page:2:30d|#PLAYERTAG`,
     prefix: 'player-history',

@@ -16,6 +16,9 @@ const mocks = vi.hoisted(() => ({
   verification: {
     findVerifiedPlayerForDiscordUser: vi.fn(),
   },
+  image: {
+    buildMeImageReply: vi.fn(),
+  },
   resolvePlayerIconUrl: vi.fn(async () => null),
   resolveBrawlerPortraitUrl: vi.fn(async () => null),
 }));
@@ -23,6 +26,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../config', () => ({ getBotConfig: () => ({}) }));
 vi.mock('../players/service', () => mocks.service);
 vi.mock('../verification/index', () => mocks.verification);
+vi.mock('./me-image.js', () => mocks.image);
 vi.mock('../metadata/assets.js', () => ({
   resolvePlayerIconUrl: mocks.resolvePlayerIconUrl,
   resolveBrawlerPortraitUrl: mocks.resolveBrawlerPortraitUrl,
@@ -65,15 +69,20 @@ function chatInteraction(
 
 function componentInteraction(
   customId: string,
-  options: { readonly guildId?: string | null; readonly userId?: string } = {},
+  options: {
+    readonly guildId?: string | null;
+    readonly userId?: string;
+    readonly values?: readonly string[];
+  } = {},
 ): CommandComponentInteraction {
   const interaction = {
     customId,
     guildId: options.guildId === undefined ? GUILD_ID : options.guildId,
     user: { id: options.userId ?? USER_ID },
+    values: options.values ?? [],
     deferred: false,
     replied: false,
-    isStringSelectMenu: () => false,
+    isStringSelectMenu: () => customId.startsWith('me:image:'),
     deferUpdate: vi.fn(async () => {
       interaction.deferred = true;
     }),
@@ -86,6 +95,7 @@ interface ReplyPayload {
   readonly content?: string | null;
   readonly embeds?: unknown[];
   readonly components?: Array<{ components: Array<{ data: { custom_id?: string } }> }>;
+  readonly attachments?: readonly unknown[];
   readonly allowedMentions?: { readonly parse?: readonly string[] };
 }
 
@@ -129,6 +139,14 @@ beforeEach(() => {
   mocks.service.loadPlayerHistory.mockResolvedValue(okStored());
   mocks.service.loadPlayerBattles.mockResolvedValue(okStored());
   mocks.service.loadPlayerClubs.mockResolvedValue(okStored());
+  mocks.image.buildMeImageReply.mockReset().mockResolvedValue({
+    kind: 'ok',
+    payload: {
+      content: 'Season progress for Alpha',
+      files: [{ name: 'brawlhub-2C0Y-season.png' }],
+      components: [],
+    },
+  });
 });
 
 describe('interactive /me', () => {
@@ -309,5 +327,46 @@ describe('interactive /me', () => {
       'That button was already handled. Run /me profile again for a fresh view.',
     );
     expect(mocks.service.loadPlayerBrawlers).toHaveBeenCalledTimes(2);
+  });
+
+  it('switches /me image presets in place from the attached dropdown', async () => {
+    const click = componentInteraction(`me:image:2C0Y:${USER_ID}`, { values: ['season'] });
+
+    await handleMeComponent(click);
+
+    expect(click.deferUpdate).toHaveBeenCalledOnce();
+    expect(mocks.verification.findVerifiedPlayerForDiscordUser).toHaveBeenCalledWith(USER_ID);
+    expect(mocks.image.buildMeImageReply).toHaveBeenCalledWith({
+      guildId: GUILD_ID,
+      userId: USER_ID,
+      tag: '2C0Y',
+      mode: 'season',
+    });
+    expect(editPayload(click).content).toBe('Season progress for Alpha');
+    expect(editPayload(click).attachments).toEqual([]);
+    expect(editPayload(click).allowedMentions).toEqual({ parse: [] });
+  });
+
+  it('does not let another user drive an attached /me image dropdown', async () => {
+    const click = componentInteraction(`me:image:2C0Y:${USER_ID}`, {
+      userId: 'someone-else',
+      values: ['season'],
+    });
+
+    await handleMeComponent(click);
+
+    expect(mocks.image.buildMeImageReply).not.toHaveBeenCalled();
+    expect(editPayload(click).content).toBe('That control is no longer valid.');
+    expect(editPayload(click).components).toEqual([]);
+  });
+
+  it('rechecks verification before rebuilding a /me image preset', async () => {
+    mocks.verification.findVerifiedPlayerForDiscordUser.mockResolvedValue(null);
+    const click = componentInteraction(`me:image:2C0Y:${USER_ID}`, { values: ['win_rate'] });
+
+    await handleMeComponent(click);
+
+    expect(mocks.image.buildMeImageReply).not.toHaveBeenCalled();
+    expect(editPayload(click).content).toContain('do not have a verified Brawl Stars player');
   });
 });

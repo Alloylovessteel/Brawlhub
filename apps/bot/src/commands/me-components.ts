@@ -16,6 +16,14 @@ import {
   parsePaginationCustomIdWithState,
 } from '../discord/pagination';
 import { resolveBrawlerPortraitUrl, resolvePlayerIconUrl } from '../metadata/assets.js';
+import { buildMeImageReply } from './me-image.js';
+import {
+  parseMeImageSelectCustomId,
+  selectedMeImageMode,
+  type MeImageSelectAction,
+} from './me-image-select.js';
+import { meTagErrorMessage, resolveVerifiedTagForUser } from './me-utils.js';
+import { playerLookupFailureMessage } from './player-utils.js';
 import {
   createPersistentSession,
   deletePersistentSession,
@@ -388,10 +396,86 @@ async function respondWithSession(
   });
 }
 
-/** Handle Summary/Brawlers/More buttons and brawler pagination for `/me`. */
+async function respondInvalidControl(interaction: CommandComponentInteraction): Promise<void> {
+  if (!interaction.deferred && !interaction.replied) await interaction.deferUpdate();
+  await interaction.editReply({
+    content: 'That control is no longer valid.',
+    embeds: [],
+    components: [],
+    allowedMentions: { parse: [] },
+  });
+}
+
+/** Rebuild a posted `/me image` card from the dropdown's verified selection. */
+async function handleMeImageSelection(
+  interaction: CommandComponentInteraction,
+  action: MeImageSelectAction,
+): Promise<void> {
+  if (interaction.user.id !== action.userId) {
+    await respondInvalidControl(interaction);
+    return;
+  }
+  if (typeof interaction.isStringSelectMenu !== 'function' || !interaction.isStringSelectMenu()) {
+    await respondInvalidControl(interaction);
+    return;
+  }
+  const mode = selectedMeImageMode(interaction.values);
+  if (mode === null) {
+    await respondInvalidControl(interaction);
+    return;
+  }
+
+  try {
+    await interaction.deferUpdate();
+    const resolved = await resolveVerifiedTagForUser(interaction.user.id, action.tag);
+    if (resolved.kind !== 'ok') {
+      await interaction.editReply({
+        content: meTagErrorMessage(resolved, 'image'),
+        embeds: [],
+        components: [],
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+
+    const built = await buildMeImageReply({
+      guildId: interaction.guildId,
+      userId: interaction.user.id,
+      tag: resolved.tag,
+      mode,
+    });
+    if (built.kind === 'lookup-failure') {
+      await interaction.editReply({
+        content: playerLookupFailureMessage(built.failure) ?? 'That player is no longer available.',
+        embeds: [],
+        components: [],
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    await interaction.editReply({
+      ...built.payload,
+      attachments: [],
+      allowedMentions: { parse: [] },
+    });
+  } catch (error) {
+    logger.error('Interactive /me image preset switch failed', {
+      error: error instanceof Error ? error.message : 'unknown error',
+    });
+    await replyWithSafeError(interaction);
+  }
+}
+
+/** Handle Summary/Brawlers/More buttons, image presets and brawler pagination for `/me`. */
 export async function handleMeComponent(
   interaction: CommandComponentInteraction,
 ): Promise<void> {
+  const imageAction = parseMeImageSelectCustomId(interaction.customId);
+  if (imageAction !== null) {
+    await handleMeImageSelection(interaction, imageAction);
+    return;
+  }
+
   if (interaction.guildId === null) {
     await replyExpired(interaction);
     return;

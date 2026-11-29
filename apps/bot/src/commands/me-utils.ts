@@ -15,17 +15,25 @@ export type MeTagResolution = VerifiedTagResolution;
  * `tag:` is only an override for users who already have a verified player,
  * never a way to bypass verification.
  */
-export async function resolveVerifiedTag(
-  interaction: ChatInputCommandInteraction,
+export async function resolveVerifiedTagForUser(
+  userId: string,
+  suppliedTag?: string | null,
 ): Promise<VerifiedTagResolution> {
   try {
-    const verified = await findVerifiedPlayerForDiscordUser(interaction.user.id);
+    const verified = await findVerifiedPlayerForDiscordUser(userId);
     if (verified === null) return { kind: 'no-verified' };
-    const supplied = interaction.options.getString('tag')?.trim() ?? '';
+    const supplied = suppliedTag?.trim() ?? '';
     return { kind: 'ok', tag: supplied !== '' ? supplied : verified.tag };
   } catch {
     return { kind: 'lookup-error' };
   }
+}
+
+/** Resolve the tag from a slash command, preserving the verified-account contract. */
+export async function resolveVerifiedTag(
+  interaction: ChatInputCommandInteraction,
+): Promise<VerifiedTagResolution> {
+  return resolveVerifiedTagForUser(interaction.user.id, interaction.options.getString('tag'));
 }
 
 /** Resolve the `/me` tag without changing its verified-account contract. */
