@@ -12,6 +12,9 @@ const REDACTED = '[REDACTED]';
 const EMBED_COLOR = EMBED_COLORS.success;
 const SNOWFLAKE = /^\d{17,20}$/;
 const VERIFICATION_DELETION_NOTICE = 'ℹ️ Verification will be deleted after 30 minutes.';
+const SYNC_NOTICE_FOOTER = 'Guild-scoped operator notice • official Brawl Stars sync data';
+const SYNC_NOTICE_PAGE_SIZE = 100;
+const SYNC_NOTICE_MAX_PAGES = 20;
 
 function runTimestamp(value: string | null | undefined): string {
   const ms = Date.parse(value ?? '');
@@ -179,7 +182,7 @@ export function buildSyncOperatorEmbed(result: SyncResult): EmbedBuilder {
     { name: 'Notifications', value: String(result.notificationsSent), inline: true },
   );
 
-  embed.setFooter({ text: 'Guild-scoped operator notice • official Brawl Stars sync data' });
+  embed.setFooter({ text: SYNC_NOTICE_FOOTER });
   return embed;
 }
 
@@ -219,6 +222,76 @@ export function buildVerificationFailureOperatorEmbed(
     .setFooter({ text: 'Guild-scoped operator notice • verification failed without pings' });
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isPreviousSyncNotice(message: unknown, botUserId: string): boolean {
+  if (!isRecord(message)) return false;
+  const author = isRecord(message['author']) ? message['author'] : undefined;
+  if (author?.['id'] !== botUserId) return false;
+  const embeds = Array.isArray(message['embeds']) ? message['embeds'] : [];
+  return embeds.some((embed) => {
+    if (!isRecord(embed)) return false;
+    const footer = isRecord(embed['footer']) ? embed['footer'] : undefined;
+    return footer?.['text'] === SYNC_NOTICE_FOOTER;
+  });
+}
+
+async function resolveBotUserId(rest: REST, token: string): Promise<string | undefined> {
+  const configured = getBotConfig().clientId;
+  if (configured !== undefined && SNOWFLAKE.test(configured)) return configured;
+  try {
+    const me = (await rest.get(Routes.user())) as unknown;
+    const id = isRecord(me) ? me['id'] : undefined;
+    return typeof id === 'string' && SNOWFLAKE.test(id) ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Keep only the newest sync notice in the operator channel. */
+async function deletePreviousSyncNotices(
+  guildId: string,
+  channelId: string,
+  token: string,
+): Promise<void> {
+  try {
+    const rest = new REST({ version: '10' }).setToken(token);
+    const botUserId = await resolveBotUserId(rest, token);
+    if (botUserId === undefined) return;
+
+    let before: string | undefined;
+    for (let page = 0; page < SYNC_NOTICE_MAX_PAGES; page += 1) {
+      const query = new URLSearchParams({ limit: String(SYNC_NOTICE_PAGE_SIZE) });
+      if (before !== undefined) query.set('before', before);
+      const messages = (await rest.get(Routes.channelMessages(channelId), {
+        query,
+      })) as unknown;
+      if (!Array.isArray(messages) || messages.length === 0) return;
+
+      for (const message of messages) {
+        if (!isPreviousSyncNotice(message, botUserId)) continue;
+        const id = isRecord(message) ? message['id'] : undefined;
+        if (typeof id !== 'string') continue;
+        await rest.delete(Routes.channelMessage(channelId, id));
+      }
+
+      const oldest = messages[messages.length - 1];
+      const oldestId = isRecord(oldest) ? oldest['id'] : undefined;
+      if (typeof oldestId !== 'string' || oldestId === before) return;
+      before = oldestId;
+      if (messages.length < SYNC_NOTICE_PAGE_SIZE) return;
+    }
+  } catch (error) {
+    logger.warn('Previous sync notice could not be cleaned up', {
+      guildId,
+      channelId,
+      error: safeError(error, token),
+    });
+  }
+}
+
 async function postOperatorEmbed(
   guildId: string,
   purpose: NoticePurpose,
@@ -233,6 +306,7 @@ async function postOperatorEmbed(
     options.loadSettings ?? ((id) => loadGuildSettings(id)),
   );
   if (channelId === undefined) return undefined;
+  if (purpose === 'sync') await deletePreviousSyncNotices(guildId, channelId, token);
 
   try {
     const rest = new REST({ version: '10' }).setToken(token);
@@ -255,7 +329,8 @@ async function postOperatorEmbed(
 
 /**
  * Post a guild-scoped operator summary for completed or failed syncs. Skipped
- * runs and results without a guild ID are intentionally silent.
+ * runs and results without a guild ID are intentionally silent. Each new sync
+ * notice replaces the previous sync notice in the same channel.
  */
 export async function notifySyncResult(
   result: SyncResult,

@@ -622,8 +622,8 @@ function parseCapacityEvent(value: unknown, log: ClubLogRow): ClubLogEvent | nul
     playerTag: null,
     playerName: null,
     description: isFull
-      ? `Club full (${count}/${CLUB_CAPACITY})`
-      : `Club open (${count}/${CLUB_CAPACITY})`,
+      ? `Club full | members (${count}/${CLUB_CAPACITY})`
+      : `Club open | members (${count}/${CLUB_CAPACITY})`,
     detectedAt: at,
   };
 }

@@ -181,7 +181,7 @@ describe('buildClubLogEventImage', () => {
         kind: 'role',
         description: '#PLAYER3 role changed Member → Senior',
       }),
-      event({ id: 'event-3', kind: 'capacity', description: 'Club open (28/30)' }),
+      event({ id: 'event-3', kind: 'capacity', description: 'Club open | members (28/30)' }),
     ]);
 
     expect(image.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));

@@ -8,9 +8,12 @@ const ANNOUNCEMENT_ID = '111111111111111111';
 const VERIFICATION_ID = '222222222222222222';
 const TOKEN = 'discord-token-should-never-be-logged';
 const REDACTED_LABEL = '[REDACTED]';
+const BOT_ID = '999999999999999999';
 
 const mocks = vi.hoisted(() => ({
   post: vi.fn(),
+  get: vi.fn(),
+  delete: vi.fn(),
   getBotConfig: vi.fn(),
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
@@ -26,8 +29,19 @@ vi.mock('discord.js', async (importOriginal) => {
       post(...args: unknown[]): Promise<unknown> {
         return mocks.post(...args);
       }
+      get(...args: unknown[]): Promise<unknown> {
+        return mocks.get(...args);
+      }
+      delete(...args: unknown[]): Promise<unknown> {
+        return mocks.delete(...args);
+      }
     },
-    Routes: { channelMessages: (channelId: string) => `channels/${channelId}/messages` },
+    Routes: {
+      channelMessages: (channelId: string) => `channels/${channelId}/messages`,
+      channelMessage: (channelId: string, messageId: string) =>
+        `channels/${channelId}/messages/${messageId}`,
+      user: () => 'users/@me',
+    },
   };
 });
 vi.mock('./config.js', () => ({ getBotConfig: mocks.getBotConfig }));
@@ -84,8 +98,12 @@ function result(overrides: Partial<SyncResult> = {}): SyncResult {
 beforeEach(() => {
   mocks.post.mockReset();
   mocks.post.mockResolvedValue({ id: 'message-1' });
+  mocks.get.mockReset();
+  mocks.get.mockResolvedValue([]);
+  mocks.delete.mockReset();
+  mocks.delete.mockResolvedValue({});
   mocks.getBotConfig.mockReset();
-  mocks.getBotConfig.mockReturnValue({ token: TOKEN });
+  mocks.getBotConfig.mockReturnValue({ token: TOKEN, clientId: BOT_ID });
   mocks.logger.info.mockReset();
   mocks.logger.warn.mockReset();
   mocks.logger.error.mockReset();
@@ -253,6 +271,42 @@ describe('operator posting', () => {
 
     expect(mocks.post).not.toHaveBeenCalled();
     expect(loadSettings).not.toHaveBeenCalled();
+  });
+
+  it('posts routine completed syncs with no changes or failures', async () => {
+    const loadSettings = vi.fn(async () => settings());
+
+    expect(
+      await notifySyncResult(
+        result({
+          memberFailures: [],
+          membersExpected: 603,
+          membersSucceeded: 603,
+          membershipEvents: 0,
+          notificationsSent: 0,
+        }),
+        { loadSettings },
+      ),
+    ).toBe('message-1');
+    expect(mocks.post).toHaveBeenCalledOnce();
+  });
+
+  it('deletes previous sync notices before posting the latest one', async () => {
+    const loadSettings = vi.fn(async () => settings());
+    const syncFooter = {
+      footer: { text: 'Guild-scoped operator notice • official Brawl Stars sync data' },
+    };
+    mocks.get.mockResolvedValueOnce([
+      { id: 'old-sync', author: { id: BOT_ID }, embeds: [syncFooter] },
+      { id: 'verification', author: { id: BOT_ID }, embeds: [{ footer: { text: 'other' } }] },
+      { id: 'other-bot', author: { id: '888888888888888888' }, embeds: [syncFooter] },
+    ]);
+
+    await notifySyncResult(result(), { loadSettings });
+
+    expect(mocks.delete).toHaveBeenCalledOnce();
+    expect(mocks.delete).toHaveBeenCalledWith(`channels/${ANNOUNCEMENT_ID}/messages/old-sync`);
+    expect(mocks.post).toHaveBeenCalledOnce();
   });
 
   it('does not post when the guild has no configured channel', async () => {

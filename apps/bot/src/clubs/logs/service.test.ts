@@ -444,8 +444,8 @@ describe('loadUndeliveredClubLogEvents', () => {
       'New Role (48,617 🏆) was demoted to none.',
       'Mover transferred from Alpha to another club',
       'Leaver left Alpha',
-      'Club open (29/30)',
-      'Club full (30/30)',
+      'Club open | members (29/30)',
+      'Club full | members (30/30)',
     ]);
     expect(groups[0]?.events.map((event) => event.kind)).toEqual([
       'role',

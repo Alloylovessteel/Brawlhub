@@ -101,7 +101,7 @@ describe('buildClubLogEventEmbed', () => {
           kind: 'capacity',
           id: 'e3',
           playerTag: null,
-          description: 'Club full (30/30)',
+          description: 'Club full | members (30/30)',
           detectedAt: '2026-11-20T12:10:00.000Z',
         }),
       ],
