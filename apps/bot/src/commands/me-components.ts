@@ -328,6 +328,17 @@ export interface MePayload {
   readonly components: ActionRowBuilder<ButtonBuilder>[];
 }
 
+interface GuildEmojiSource {
+  readonly guild?: {
+    readonly emojis?: { readonly cache?: ReadonlyMap<string, unknown> } | null;
+  } | null;
+}
+
+/** Only let the renderer use custom emoji IDs the current guild can actually use. */
+export function guildEmojiIds(interaction: GuildEmojiSource): ReadonlySet<string> {
+  return new Set(interaction.guild?.emojis?.cache?.keys() ?? []);
+}
+
 export type MeBuildResult =
   | { readonly kind: 'ok'; readonly payload: MePayload }
   | { readonly kind: 'lookup-failure'; readonly failure: PlayerLookupFailure };
@@ -336,6 +347,7 @@ export type MeBuildResult =
 export async function buildMeResponse(
   session: MeSessionInput,
   nonce: string,
+  availableEmojiIds?: ReadonlySet<string>,
 ): Promise<MeBuildResult> {
   const config = getBotConfig();
   const guildId = session.guildId;
@@ -373,6 +385,7 @@ export async function buildMeResponse(
             { profile: result.value, progression, tools },
             config,
             iconUrl,
+            availableEmojiIds,
           ),
         ],
         components: sectionRows(nonce, section),
@@ -491,7 +504,7 @@ async function respondWithSession(
   }
 
   const nonce = createMeSession(session);
-  const built = await buildMeResponse(session, nonce);
+  const built = await buildMeResponse(session, nonce, guildEmojiIds(interaction));
   if (built.kind === 'lookup-failure') {
     deleteMeSession(nonce);
     await interaction.editReply({

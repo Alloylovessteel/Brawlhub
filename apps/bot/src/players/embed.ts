@@ -102,17 +102,45 @@ function codeTag(tag: string): string {
   return mdCode(displayTag(tag));
 }
 
+/**
+ * Custom emoji only render when the bot can use them in the current guild.
+ * Passing an availability set prevents raw `<:name:id>` markup from leaking
+ * into embeds when the IDs came from another server.
+ */
+function configuredEmoji(
+  id: string | undefined,
+  name: string,
+  fallback: string,
+  availableIds?: ReadonlySet<string>,
+): string {
+  if (id === undefined || id === '') return fallback;
+  if (availableIds !== undefined && !availableIds.has(id)) return fallback;
+  return formatEmoji(id, name) || fallback;
+}
+
 /** Shared BrawlTools-style emoji fallbacks for player embeds. */
-function profileEmojis(config: { readonly emojis: Partial<BotEmojiConfig> }) {
+function profileEmojis(
+  config: { readonly emojis: Partial<BotEmojiConfig> },
+  availableIds?: ReadonlySet<string>,
+) {
+  const emoji = (
+    id: string | undefined,
+    name: string,
+    fallback: string,
+  ): string => configuredEmoji(id, name, fallback, availableIds);
   return {
-    trophies: formatEmoji(config.emojis.trophies, 'trophies') || '🏆',
-    crown: formatEmoji(config.emojis.president, 'president') || '👑',
-    ranked: formatEmoji(config.emojis.ranked, 'ranked') || '🎖️',
-    rank: formatEmoji(config.emojis.rank, 'rank') || '🔹',
-    club: formatEmoji(config.emojis.members, 'members') || '👥',
-    online: formatEmoji(config.emojis.online, 'online') || '🟢',
-    wins: formatEmoji(config.emojis.wins, 'wins') || '✅',
+    trophies: emoji(config.emojis.trophies, 'trophies', '🏆'),
+    crown: emoji(config.emojis.president, 'president', '👑'),
+    ranked: emoji(config.emojis.ranked, 'ranked', '🎖️'),
+    rank: emoji(config.emojis.rank, 'rank', '🔹'),
+    club: emoji(config.emojis.members, 'members', '👥'),
+    online: emoji(config.emojis.online, 'online', '🟢'),
+    wins: emoji(config.emojis.wins, 'wins', '✅'),
     sync: '🕒',
+    matches: emoji(config.emojis.matches, 'matches', '🕒'),
+    progression: emoji(config.emojis.progression, 'progression', '📈'),
+    megaPig: emoji(config.emojis.megaPig, 'mega_pig', '🐷'),
+    description: emoji(config.emojis.description, 'description', '📝'),
   };
 }
 
@@ -1010,10 +1038,11 @@ export function buildMeClassicProfileEmbed(
   input: MeClassicProfileInput,
   config: PlayerEmbedConfig,
   iconUrl: string | null = null,
+  availableEmojiIds?: ReadonlySet<string>,
 ): EmbedBuilder {
   const { profile, progression, tools } = input;
   const summary = tools.summary;
-  const emoji = profileEmojis(config);
+  const emoji = profileEmojis(config, availableEmojiIds);
   let usedBrawlTools = false;
   /** Read a BrawlTools-only value and record that it was really displayed. */
   const toolsValue = <T>(value: T | null | undefined): T | null => {
@@ -1032,7 +1061,10 @@ export function buildMeClassicProfileEmbed(
           lastBattleAt === null
             ? ''
             : `${emoji.online} Last battle ${formatAbsoluteTime(lastBattleAt) ?? lastBattleAt}`,
-          mdKeyValue('Source', profile.source === 'live' ? 'live official API' : 'stored sync data'),
+          `${emoji.description} ${mdKeyValue(
+            'Source',
+            profile.source === 'live' ? 'live official API' : 'stored sync data',
+          )}`,
           profile.apiIssue === null ? '' : mdKeyValue('API notice', profile.apiIssue),
         ),
         2048,
@@ -1056,7 +1088,7 @@ export function buildMeClassicProfileEmbed(
   const playedHours = toolsValue(summary?.playedHours ?? null);
   const sinceYear = toolsValue(summary?.creationYear ?? null);
   addField('Matches played', [
-    playedHours === null ? null : `${emoji.sync} ${formatPlayTime(playedHours)}`,
+    playedHours === null ? null : `${emoji.matches} ${formatPlayTime(playedHours)}`,
     sinceYear === null ? null : `Since ${sinceYear}`,
   ]);
 
@@ -1080,11 +1112,13 @@ export function buildMeClassicProfileEmbed(
   ]);
 
   if (progression !== null) {
-    addField('Trophy Progression', [
+    const lines = [
       progression.today === null ? null : `Today ${formatDelta(progression.today)}`,
       progression.week === null ? null : `Week ${formatDelta(progression.week)}`,
       progression.season === null ? null : `Season ${formatDelta(progression.season)}`,
-    ]);
+    ].filter((line): line is string => line !== null);
+    if (lines.length > 0) lines[0] = `${emoji.progression} ${lines[0]}`;
+    addField('Trophy Progression', lines);
   }
 
   const prestige =
@@ -1168,20 +1202,22 @@ export function buildMeClassicProfileEmbed(
   const megaPigDraws = megaPig?.draws ?? null;
   const megaPigLosses = megaPig?.losses ?? null;
   const megaPigTickets = megaPig?.ticketsUsed ?? null;
-  addField('Mega Pig', [
+  const megaPigLines = [
     megaPig?.date ?? null,
     megaPigWins === null ? null : `Wins ${formatInteger(megaPigWins) ?? megaPigWins}`,
     megaPigDraws === null ? null : `Draws ${formatInteger(megaPigDraws) ?? megaPigDraws}`,
     megaPigLosses === null ? null : `Losses ${formatInteger(megaPigLosses) ?? megaPigLosses}`,
     megaPigTickets === null ? null : `Tickets ${formatInteger(megaPigTickets) ?? megaPigTickets}`,
-  ]);
+  ].filter((line): line is string => line !== null);
+  if (megaPigLines.length > 0) megaPigLines[0] = `${emoji.megaPig} ${megaPigLines[0]}`;
+  addField('Mega Pig', megaPigLines);
 
   const qualified = profile.player.isQualifiedFromChampionshipChallenge ?? null;
   const creationYear = toolsValue(summary?.creationYear ?? null);
   const expLevel = profile.player.expLevel ?? toolsValue(summary?.expLevel ?? null);
   const masteryPoints = toolsValue(summary?.masteryPoints ?? null);
   const fameTier = profile.player.fameTierName ?? null;
-  addField('Other Stats', [
+  const otherStatLines = [
     creationYear === null ? null : `Created ${creationYear}`,
     expLevel === null ? null : `Level ${formatInteger(expLevel) ?? expLevel}`,
     masteryPoints === null ? null : `Mastery ${formatInteger(masteryPoints) ?? masteryPoints}`,
@@ -1189,7 +1225,9 @@ export function buildMeClassicProfileEmbed(
     qualified === null
       ? null
       : `Championship Challenge ${qualified ? 'qualified' : 'not qualified'}`,
-  ]);
+  ].filter((line): line is string => line !== null);
+  if (otherStatLines.length > 0) otherStatLines[0] = `${emoji.description} ${otherStatLines[0]}`;
+  addField('Other Stats', otherStatLines);
 
   embed.setFooter({
     text: truncate(

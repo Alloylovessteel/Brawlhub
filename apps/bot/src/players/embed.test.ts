@@ -667,4 +667,80 @@ describe('Classic Player embed', () => {
     expect(JSON.stringify(data)).not.toContain('BrawlTools Club');
     expect(JSON.stringify(data)).not.toContain('Image by BrawlTools');
   });
+
+  it('falls back to Unicode when configured custom emojis are unavailable', () => {
+    const baseConfig = config as unknown as { emojis: Record<string, string | undefined> };
+    const emojiConfig = {
+      ...baseConfig,
+      emojis: {
+        ...baseConfig.emojis,
+        matches: '111111111111111111',
+        progression: '222222222222222222',
+        megaPig: '333333333333333333',
+        rank: '444444444444444444',
+        ranked: '555555555555555555',
+      },
+    } as never;
+    const data = json(
+      buildMeClassicProfileEmbed(
+        {
+          profile: profile({
+            player: identity({
+              totalPrestigeLevel: 51,
+              rankedElo: 3900,
+              fameTierName: 'SOLAR FAME I',
+              megaPig: { date: '2026-46', wins: 6, draws: null, losses: null, ticketsUsed: 6 },
+            }),
+          }),
+          progression: classicProgression,
+          tools: { summary: classicSummary({ playedHours: 705.6 }) },
+        },
+        emojiConfig,
+        null,
+        new Set(),
+      ),
+    );
+    const field = (name: string) =>
+      (data.fields ?? []).find((candidate) => candidate.name === name)?.value ?? '';
+
+    expect(JSON.stringify(data)).not.toContain('<:');
+    expect(field('Matches played')).toContain('🕒');
+    expect(field('Trophy Progression')).toContain('📈');
+    expect(field('Mega Pig')).toContain('🐷');
+  });
+
+  it('renders configured custom emojis when the guild has them', () => {
+    const baseConfig = config as unknown as { emojis: Record<string, string | undefined> };
+    const emojiConfig = {
+      ...baseConfig,
+      emojis: {
+        ...baseConfig.emojis,
+        rank: '444444444444444444',
+        megaPig: '333333333333333333',
+      },
+    } as never;
+    const data = json(
+      buildMeClassicProfileEmbed(
+        {
+          profile: profile({
+            player: identity({
+              totalPrestigeLevel: 51,
+              fameTierName: 'SOLAR FAME I',
+              megaPig: { date: '2026-46', wins: 6, draws: null, losses: null, ticketsUsed: 6 },
+            }),
+          }),
+          progression: classicProgression,
+          tools: { summary: null },
+        },
+        emojiConfig,
+        null,
+        new Set(['444444444444444444', '333333333333333333']),
+      ),
+    );
+    const field = (name: string) =>
+      (data.fields ?? []).find((candidate) => candidate.name === name)?.value ?? '';
+
+    expect(field('Total Prestige')).toContain('<:rank:444444444444444444>');
+    expect(field('Mega Pig')).toContain('<:mega_pig:333333333333333333>');
+  });
 });

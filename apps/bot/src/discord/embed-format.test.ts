@@ -31,4 +31,13 @@ describe('embed formatting helpers', () => {
       '**Start:** today\nNo label here',
     );
   });
+
+  it('does not treat custom emoji colons as a label separator', () => {
+    expect(mdLabelLines(['<:rank:123456789012345678> 51'])).toBe(
+      '<:rank:123456789012345678> 51',
+    );
+    expect(mdLabelLines(['<:trophies:123456789012345678> Trophies: 100'])).toBe(
+      '<:trophies:123456789012345678> **Trophies:** 100',
+    );
+  });
 });

@@ -33,9 +33,15 @@ export function mdKeyValueList(entries: readonly (readonly [string, string])[]):
 export function mdLabelLines(lines: readonly string[]): string {
   return lines
     .map((line) => {
-      const separator = line.indexOf(':');
-      if (separator <= 0) return line;
-      return `${mdBold(line.slice(0, separator + 1))}${line.slice(separator + 1)}`;
+      // A leading custom emoji (`<:name:id>`) contains colons that are not a label.
+      let start = line.startsWith('<:') ? line.indexOf('>') + 1 : 0;
+      while (start < line.length && line[start] === ' ') start += 1;
+      const separator = line.indexOf(':', start);
+      if (separator <= start) return line;
+      return (
+        `${line.slice(0, start)}${mdBold(line.slice(start, separator + 1))}` +
+        line.slice(separator + 1)
+      );
     })
     .join('\n');
 }

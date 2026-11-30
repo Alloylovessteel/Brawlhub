@@ -8,6 +8,7 @@ import {
   buildMeResponse,
   createMeSession,
   deleteMeSession,
+  guildEmojiIds,
   type MeSessionInput,
 } from './me-components.js';
 import { handleMeImage } from './me-image.js';
@@ -153,7 +154,7 @@ async function handleMeProfile(interaction: ChatInputCommandInteraction): Promis
     page: 1,
   };
   const nonce = isDm ? 'dm' : createMeSession(session);
-  const built = await buildMeResponse(session, nonce);
+  const built = await buildMeResponse(session, nonce, guildEmojiIds(interaction));
 
   if (built.kind === 'lookup-failure') {
     if (!isDm) deleteMeSession(nonce);
