@@ -16,14 +16,14 @@ interface FakeDb {
   readonly client: SupabaseClient;
   readonly leases: Map<string, LeaseRow>;
   readonly calls: Array<{ readonly name: string; readonly scope: string }>;
-  acquireResult?: boolean;
+  acquireResult?: boolean | undefined;
 }
 
 function fakeDb(): FakeDb {
   const leases = new Map<string, LeaseRow>();
   const calls: Array<{ readonly name: string; readonly scope: string }> = [];
   let sequence = 0;
-  const state: { acquireResult?: boolean } = {};
+  const state: { acquireResult?: boolean | undefined } = {};
 
   return {
     client: {

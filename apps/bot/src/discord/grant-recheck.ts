@@ -1,7 +1,7 @@
 import { createTrustedClient } from '@brawlhub/database';
 import { createLogger } from '@brawlhub/logging';
 import { brawlTagSchema } from '@brawlhub/shared';
-import type { Client, GuildMember, Role } from 'discord.js';
+import type { Client, GuildMember, PartialGuildMember, Role } from 'discord.js';
 import { resolveProfileId } from '../verification/service.js';
 
 type HubRole = 'owner' | 'admin' | 'staff' | 'member';
@@ -216,7 +216,7 @@ export function registerDiscordGrantRecheck(
   const inScope = (guildId: string): boolean =>
     configuredGuildId === undefined || configuredGuildId === guildId;
 
-  client.on('guildMemberUpdate', (_oldMember: GuildMember, member: GuildMember) => {
+  client.on('guildMemberUpdate', (_oldMember: GuildMember | PartialGuildMember, member: GuildMember) => {
     if (!inScope(member.guild.id)) return;
     const heldRoles = new Set([...member.roles.cache.keys()]);
     if (

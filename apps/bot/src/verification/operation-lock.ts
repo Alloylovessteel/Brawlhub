@@ -17,8 +17,8 @@ export type VerificationOperationResult<T> =
   | { readonly kind: 'busy' };
 
 export interface VerificationOperationOptions {
-  readonly db?: SupabaseClient;
-  readonly ttlMs?: number;
+  readonly db?: SupabaseClient | undefined;
+  readonly ttlMs?: number | undefined;
 }
 
 /**

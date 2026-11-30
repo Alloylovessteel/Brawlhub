@@ -1494,7 +1494,7 @@ export async function cancelVerification(
   if (preliminary.kind === 'active') {
     scopes.push(verificationTagScope(preliminary.challenge.playerTag));
   }
-  const locked = await withVerificationOperationLock(scopes, async () => {
+  const locked = await withVerificationOperationLock(scopes, async (): Promise<CancelVerificationResult> => {
     // Supabase is authoritative: the synchronous mirror may not be hydrated
     // yet after a restart, or a different bot process may own the challenge.
     const lookup = await findActiveChallenge(guildId, input.discordUserId);
