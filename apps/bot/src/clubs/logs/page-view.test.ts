@@ -95,7 +95,7 @@ describe('club log period helpers', () => {
     });
   });
 
-  it('ranks stored deltas with stable ties and shows missing baselines as 0', () => {
+  it('ranks stored deltas with stable ties and flags missing baselines as unavailable', () => {
     const rows = rankClubLogChanges(
       [entry('B', 'Beta', 50), entry('A', 'Alpha', 100), entry('C', 'Charlie', 100), entry('D', 'Delta', null)],
       'today',
@@ -107,6 +107,7 @@ describe('club log period helpers', () => {
       [3, 'B', 50],
       [4, 'D', 0],
     ]);
+    expect(rows.map((row) => row.unavailable)).toEqual([false, false, false, true]);
     expect(rows[0]?.member).not.toHaveProperty('progression');
   });
 

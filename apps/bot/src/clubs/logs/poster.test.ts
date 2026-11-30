@@ -385,7 +385,7 @@ describe('runClubLogDigests', () => {
   });
 
   it('posts a credited per-member BrawlTools PNG for a scheduled digest when available', async () => {
-    const enriched = view();
+    const enriched = { ...view(), enrichedFromBrawlTools: true };
     mocks.brawltools.loadBrawlToolsClubLogView.mockResolvedValue(enriched);
     mocks.image.buildClubLogDigestImage.mockResolvedValue(Buffer.from('bt-member-png'));
 
@@ -672,7 +672,7 @@ describe('refreshTodayClubLogDigest', () => {
   });
 
   it('uses a credited per-member BrawlTools PNG for the live daily refresh when available', async () => {
-    const enriched = view();
+    const enriched = { ...view(), enrichedFromBrawlTools: true };
     mocks.brawltools.loadBrawlToolsClubLogView.mockResolvedValue(enriched);
     mocks.image.buildClubLogDigestImage.mockResolvedValue(Buffer.from('bt-live-member-png'));
 

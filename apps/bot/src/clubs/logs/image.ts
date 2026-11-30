@@ -244,10 +244,10 @@ export async function buildClubLogDigestImage(
   view: ClubLogView,
   labelOverride?: string,
   mode: 'completed' | 'live' = 'completed',
-  dataSource: 'stored' | 'brawltools' = 'stored',
+  dataSource: 'stored' | 'brawltools' | 'mixed' = 'stored',
 ): Promise<Buffer> {
   const periodLabel = labelOverride ?? CLUB_LOG_PERIOD_LABELS[view.period];
-  const fromBrawlTools = dataSource === 'brawltools';
+  const fromBrawlTools = dataSource !== 'stored';
   const rows = view.rows.slice(0, MAX_ROWS);
   const rowsTop = 308;
   const footerY = rowsTop + Math.max(rows.length, 1) * ROW_HEIGHT + 48;
@@ -262,7 +262,14 @@ export async function buildClubLogDigestImage(
   const clubName = clean(view.club.name, 34, 'Unnamed club');
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${height}" viewBox="0 0 ${WIDTH} ${height}">
   ${frame(height)}
-  ${header('BRAWLHUB • CLUB LOGS', fromBrawlTools ? 'BT PLAYER HISTORY' : 'TROPHY DIGEST')}
+  ${header(
+    'BRAWLHUB • CLUB LOGS',
+    dataSource === 'brawltools'
+      ? 'BT PLAYER HISTORY'
+      : dataSource === 'mixed'
+        ? 'BT + STORED'
+        : 'TROPHY DIGEST',
+  )}
   ${clubHeading(view.club.tag, view.club.name, `Trophy Progression / ${periodLabel}`)}
   ${stat(60, 'Period', periodLabel, '#8f82ff')}
   ${stat(338, 'Members in page', String(rows.length), '#46d6ff')}
@@ -270,9 +277,9 @@ export async function buildClubLogDigestImage(
   ${stat(894, 'Synced', formatDate(view.latestSyncAt), '#7de2a0')}
   <rect x="42" y="250" width="1116" height="${height - 300}" rx="30" fill="url(#panel)" stroke="#ffffff" stroke-opacity="0.12"/>
   <text x="60" y="${rowsTop - 18}" font-size="15" font-weight="700" letter-spacing="1.7" fill="#aaa5d6">TROPHY PROGRESSION • ${escapeXml(periodLabel.toUpperCase())}</text>
-  <text x="1116" y="${rowsTop - 18}" text-anchor="end" font-size="13" fill="#8e88bd">${view.unavailable} ${fromBrawlTools ? 'UNAVAILABLE' : 'SHOWN AS 0'}</text>
+  <text x="1116" y="${rowsTop - 18}" text-anchor="end" font-size="13" fill="#8e88bd">${view.unavailable} UNAVAILABLE</text>
   ${rowsMarkup}
-  <text x="42" y="${footerY}" font-size="13" fill="#8e88bd">${mode === 'live' ? 'Current UTC day' : 'Completed window'} • ${fromBrawlTools ? 'BrawlTools player history • per-member deltas credited in the post' : 'official Brawl Stars sync history • stored, not live • missing baselines are shown as 0'}</text>
+  <text x="42" y="${footerY}" font-size="13" fill="#8e88bd">${mode === 'live' ? 'Current UTC day' : 'Completed window'} • ${dataSource === 'brawltools' ? 'BrawlTools player history • per-member deltas credited in the post' : dataSource === 'mixed' ? 'official Brawl Stars snapshots + BrawlTools gap fills • credited in the post' : 'official Brawl Stars sync history • stored, not live • unavailable deltas shown as —'}</text>
   <text x="1158" y="${footerY}" text-anchor="end" font-size="13" fill="#8e88bd">Made for ${clubName}</text>
 </svg>`;
 

@@ -189,11 +189,18 @@ async function buildScheduledDigestImage(
       windowEnd: boundary.windowEnd,
     });
     if (enriched !== null) {
+      const credited = enriched.enrichedFromBrawlTools === true;
+      const hadLocalDeltas = page.value.rows.some((row) => row.unavailable !== true);
+      const dataSource: 'stored' | 'brawltools' | 'mixed' = !credited
+        ? 'stored'
+        : hadLocalDeltas
+          ? 'mixed'
+          : 'brawltools';
       const label = DIGEST_LABELS[boundary.period];
       const image = live
-        ? await buildClubLogDigestImage(enriched, label, 'live', 'brawltools')
-        : await buildClubLogDigestImage(enriched, label, 'completed', 'brawltools');
-      return { image, credited: true };
+        ? await buildClubLogDigestImage(enriched, label, 'live', dataSource)
+        : await buildClubLogDigestImage(enriched, label, 'completed', dataSource);
+      return { image, credited };
     }
   } catch {
     // BrawlTools enrichment is fail-open; local rendering remains available.

@@ -25,6 +25,8 @@ const BRAWLTOOLS_CLUB_TROPHY_CHART_OPTION = 1;
 const BRAWLTOOLS_PLAYER_HISTORY_LIMIT = 200;
 /** Keep per-member enrichment well inside the free tier's request burst limit. */
 const BRAWLTOOLS_MEMBER_CONCURRENCY = 3;
+/** A BrawlTools point older than this cannot prove a precise window boundary. */
+const BRAWLTOOLS_BOUNDARY_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 
 type ClubTools = Pick<
   BrawlToolsClient,
@@ -223,8 +225,20 @@ function playerDelta(
     const timestamp = point.timestamp * 1000;
     if (point.trophies === null) continue;
     // History is newest-first, so these are the closest points on each side.
-    if (timestamp < windowStartMs && baseline === null) baseline = point.trophies;
-    if (timestamp >= windowStartMs && timestamp <= windowEndMs && ending === null) {
+    // A point too far from a boundary cannot prove that window's true value.
+    if (
+      timestamp <= windowStartMs &&
+      baseline === null &&
+      windowStartMs - timestamp <= BRAWLTOOLS_BOUNDARY_MAX_AGE_MS
+    ) {
+      baseline = point.trophies;
+    }
+    if (
+      timestamp >= windowStartMs &&
+      timestamp <= windowEndMs &&
+      ending === null &&
+      windowEndMs - timestamp <= BRAWLTOOLS_BOUNDARY_MAX_AGE_MS
+    ) {
       ending = point.trophies;
     }
   }
@@ -270,11 +284,14 @@ function rankRows(rows: readonly ClubLogRow[]): ClubLogRow[] {
 }
 
 /**
- * Build a per-member digest view from BrawlTools player history.
+ * Fill unavailable per-member digest rows from BrawlTools player history.
  *
- * Every stored roster member is retained. When BrawlTools cannot provide both
- * ends of a window, that row is marked unavailable and renders as `—` rather
- * than a fabricated `+0`. A null result means no member had a usable delta.
+ * Stored official snapshots remain authoritative: rows with a proven local
+ * delta are returned untouched and cause no BrawlTools traffic. Only members
+ * without a local boundary observation are looked up. Every roster member is
+ * retained; a row whose BrawlTools history cannot prove both window ends still
+ * renders as `—` rather than a fabricated `+0`. A null result means BrawlTools
+ * supplied no usable delta, so the caller can keep the unmodified local view.
  */
 export async function loadBrawlToolsClubLogView(
   view: ClubLogView,
@@ -285,9 +302,12 @@ export async function loadBrawlToolsClubLogView(
   const endMs = window.windowEnd.getTime();
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return null;
   if (view.rows.length === 0) return null;
+
+  const missingRows = view.rows.filter((row) => row.unavailable === true);
+  if (missingRows.length === 0) return view;
   const tools = toolsFor(options);
 
-  const uniqueTags = [...new Set(view.rows.map((row) => cleanTag(row.member.tag)))].filter(
+  const uniqueTags = [...new Set(missingRows.map((row) => cleanTag(row.member.tag)))].filter(
     (tag) => tag !== '',
   );
   const histories = await mapBounded(uniqueTags, BRAWLTOOLS_MEMBER_CONCURRENCY, async (tag) => {
@@ -300,20 +320,21 @@ export async function loadBrawlToolsClubLogView(
   const historyByTag = new Map<string, readonly BrawlToolsPlayerHistoryPoint[] | null>();
   uniqueTags.forEach((tag, index) => historyByTag.set(tag, histories[index] ?? null));
 
+  let filled = 0;
   const rows = view.rows.map((row) => {
+    if (row.unavailable !== true) return row;
     const history = historyByTag.get(cleanTag(row.member.tag)) ?? null;
     const change = history === null ? null : playerDelta(history, startMs, endMs);
-    return {
-      ...row,
-      change: change ?? 0,
-      unavailable: change === null,
-    };
+    if (change === null) return row;
+    filled += 1;
+    return { ...row, change, unavailable: false };
   });
-  if (rows.every((row) => row.unavailable === true)) return null;
+  if (filled === 0) return null;
 
   return {
     ...view,
     rows: rankRows(rows),
     unavailable: rows.filter((row) => row.unavailable === true).length,
+    enrichedFromBrawlTools: true,
   };
 }

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { currentClubLogDigestBoundary, dueClubLogDigests } from './digest';
+import {
+  currentClubLogDigestBoundary,
+  dueClubLogDigests,
+  nextClubLogBoundarySyncAt,
+} from './digest';
 
 const CONFIG = {
   seasonStartIso: '2026-11-05T08:00:00.000Z',
@@ -27,6 +31,27 @@ describe('currentClubLogDigestBoundary', () => {
     expect(boundary.periodKey).toBe('2026-12-01');
     expect(boundary.label).toBe('Dec 1');
     expect(boundary.windowStart.toISOString()).toBe('2026-12-01T00:00:00.000Z');
+  });
+});
+
+describe('nextClubLogBoundarySyncAt', () => {
+  it('schedules a boundary sync shortly before UTC midnight', () => {
+    expect(
+      nextClubLogBoundarySyncAt(new Date('2026-11-22T17:30:00.000Z'), CONFIG, 60_000).toISOString(),
+    ).toBe('2026-11-22T23:59:00.000Z');
+  });
+
+  it('prefers an earlier season boundary over the daily boundary', () => {
+    expect(
+      nextClubLogBoundarySyncAt(new Date('2026-12-03T07:30:00.000Z'), CONFIG, 60_000).toISOString(),
+    ).toBe('2026-12-03T07:59:00.000Z');
+  });
+
+  it('returns the elapsed lead target when the boundary is already close', () => {
+    const now = new Date('2026-11-22T23:59:30.000Z');
+    expect(nextClubLogBoundarySyncAt(now, CONFIG, 60_000).toISOString()).toBe(
+      '2026-11-22T23:59:00.000Z',
+    );
   });
 });
 

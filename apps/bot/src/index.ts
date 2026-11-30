@@ -16,6 +16,7 @@ import {
   startClubOverviewSchedule,
   type GuildOverviewContext,
 } from './clubs/overview/service.js';
+import { nextClubLogBoundarySyncAt } from './clubs/logs/digest.js';
 import { refreshTodayClubLogDigest, startClubLogsSchedule } from './clubs/logs/poster.js';
 import { startReportsSchedule } from './reports/schedule.js';
 import { waitForInFlightWork } from './shutdown.js';
@@ -86,10 +87,13 @@ function readAutoRoleIntervalMinutes(): number {
 const SYNC_INTERVAL_MS = readSyncIntervalMinutes() * 60_000;
 const AUTO_ROLE_INTERVAL_MS = readAutoRoleIntervalMinutes() * 60_000;
 const INITIAL_SYNC_DELAY_MS = 5_000;
+/** Capture a real official snapshot one minute before daily/weekly/season boundaries. */
+const BOUNDARY_SYNC_LEAD_MS = 60_000;
 
 let initialSyncTimer: ReturnType<typeof setTimeout> | undefined;
 let autoRoleTimer: ReturnType<typeof setInterval> | undefined;
 let syncTimer: ReturnType<typeof setInterval> | undefined;
+let boundarySyncTimer: ReturnType<typeof setTimeout> | undefined;
 let stopOverviewSchedule: (() => void) | undefined;
 let stopClubLogsSchedule: (() => void) | undefined;
 let stopReportsSchedule: (() => void) | undefined;
@@ -314,6 +318,18 @@ async function recoverSyncState(): Promise<void> {
   }
 }
 
+function scheduleBoundarySyncAt(now: Date = new Date()): void {
+  const target = nextClubLogBoundarySyncAt(now, getBotConfig(), BOUNDARY_SYNC_LEAD_MS);
+  const targetMs = target.getTime();
+  boundarySyncTimer = setTimeout(() => {
+    boundarySyncTimer = undefined;
+    startTrackedSync();
+    // Clamp a lead window that is already open, then advance beyond it so one
+    // boundary can never reschedule itself in a tight loop.
+    scheduleBoundarySyncAt(new Date(Math.max(Date.now(), targetMs) + BOUNDARY_SYNC_LEAD_MS + 1_000));
+  }, Math.max(0, targetMs - Date.now()));
+}
+
 function startSyncSchedule(): void {
   initialSyncTimer = setTimeout(() => {
     startTrackedSync();
@@ -321,10 +337,12 @@ function startSyncSchedule(): void {
   syncTimer = setInterval(() => {
     startTrackedSync();
   }, SYNC_INTERVAL_MS);
+  scheduleBoundarySyncAt();
 
   logger.info('Scheduled sync enabled', {
     intervalMinutes: SYNC_INTERVAL_MS / 60_000,
     initialDelayMs: INITIAL_SYNC_DELAY_MS,
+    boundaryLeadMs: BOUNDARY_SYNC_LEAD_MS,
   });
 }
 
@@ -336,6 +354,10 @@ function stopSyncSchedule(): void {
   if (syncTimer !== undefined) {
     clearInterval(syncTimer);
     syncTimer = undefined;
+  }
+  if (boundarySyncTimer !== undefined) {
+    clearTimeout(boundarySyncTimer);
+    boundarySyncTimer = undefined;
   }
 }
 

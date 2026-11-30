@@ -79,6 +79,50 @@ export function currentClubLogDigestBoundary(now: Date): ClubLogDigestBoundary {
 }
 
 /**
+ * Next UTC instant at which a sync should run to capture a real digest boundary.
+ *
+ * Daily, weekly and season windows all end at UTC boundaries, so a sync shortly
+ * before the next boundary gives snapshots a defensible baseline and ending.
+ * Season start boundaries are included because they are the season baseline.
+ * The returned instant may be slightly in the past when the caller is already
+ * inside the lead window; schedulers should clamp the delay once and then move
+ * past that boundary.
+ */
+export function nextClubLogBoundarySyncAt(
+  now: Date,
+  config: ClubLogDigestConfig,
+  leadMs: number,
+): Date {
+  const nowMs = now.getTime();
+  const lead = Number.isFinite(leadMs) && leadMs > 0 ? leadMs : 0;
+  const candidates: number[] = [utcMidnight(now).getTime() + DAY_MS];
+
+  const seasonStart = parseIso(config.seasonStartIso);
+  const configuredSeasonEnd = parseIso(config.seasonEndIso);
+  if (seasonStart !== null && configuredSeasonEnd !== null && configuredSeasonEnd > seasonStart) {
+    const seasonLength = configuredSeasonEnd - seasonStart;
+    let cycleStart = seasonStart;
+    // The configured window may be years old; jump close before iterating.
+    if (nowMs >= cycleStart) {
+      cycleStart += Math.floor((nowMs - cycleStart) / seasonLength) * seasonLength;
+    }
+    for (let index = 0; index < 4; index += 1) {
+      const start = cycleStart + index * seasonLength;
+      const end = start + seasonLength;
+      if (start > nowMs) candidates.push(start);
+      if (end > nowMs) candidates.push(end);
+    }
+  }
+
+  const eligible = candidates
+    .filter((candidate) => candidate > nowMs && Number.isFinite(candidate))
+    .map((candidate) => candidate - lead)
+    .sort((left, right) => left - right);
+  const next = eligible[0];
+  return next === undefined ? new Date(nowMs + DAY_MS) : new Date(next);
+}
+
+/**
  * Digests due at this instant. Daily is always due (for the day that just
  * ended); the most recent completed week is checked on every poll so a missed
  * Monday can be recovered; season is due only at the first UTC midnight on or

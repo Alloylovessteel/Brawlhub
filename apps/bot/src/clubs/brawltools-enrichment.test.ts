@@ -170,6 +170,7 @@ describe('club BrawlTools enrichment', () => {
             highestTrophies: null,
           },
           change: 0,
+          unavailable: true,
         },
         {
           rank: 2,
@@ -182,6 +183,7 @@ describe('club BrawlTools enrichment', () => {
             highestTrophies: null,
           },
           change: 0,
+          unavailable: true,
         },
       ],
       unavailable: 2,
@@ -203,6 +205,104 @@ describe('club BrawlTools enrichment', () => {
     expect(enriched!.rows[0]?.rank).toBe(1);
     expect(enriched!.rows[1]?.unavailable).toBe(true);
     expect(enriched!.unavailable).toBe(1);
+    expect(enriched!.enrichedFromBrawlTools).toBe(true);
+  });
+
+  it('leaves a delta unavailable when BrawlTools points are too far from the window', async () => {
+    const start = Date.parse('2026-11-23T00:00:00.000Z');
+    const end = Date.parse('2026-11-23T23:59:59.000Z');
+    const client = tools({
+      fetchPlayerHistory: vi.fn(async () => [
+        { timestamp: start / 1000 - 3 * 3600, trophies: 100 },
+        { timestamp: end / 1000 - 3 * 3600, trophies: 120 },
+      ]),
+    });
+    const view: ClubLogView = {
+      club: {
+        id: 'club-id',
+        tag: '2QQ2VP2R9',
+        name: 'Kuromi Gang',
+        description: null,
+        trophies: null,
+        requiredTrophies: null,
+        memberCount: 1,
+        lastSyncedAt: null,
+      },
+      period: 'today',
+      rows: [
+        {
+          rank: 1,
+          member: {
+            tag: 'AAA',
+            name: 'Alpha',
+            trophies: 120,
+            role: 'member',
+            playerId: null,
+            highestTrophies: null,
+          },
+          change: 0,
+          unavailable: true,
+        },
+      ],
+      unavailable: 1,
+      latestSnapshotAt: null,
+      latestSyncAt: null,
+    };
+
+    await expect(
+      loadBrawlToolsClubLogView(
+        view,
+        { windowStart: new Date(start), windowEnd: new Date(end) },
+        { tools: client },
+      ),
+    ).resolves.toBeNull();
+  });
+
+  it('keeps stored deltas authoritative and skips BrawlTools when nothing is missing', async () => {
+    const client = tools();
+    const view: ClubLogView = {
+      club: {
+        id: 'club-id',
+        tag: '2QQ2VP2R9',
+        name: 'Kuromi Gang',
+        description: null,
+        trophies: null,
+        requiredTrophies: null,
+        memberCount: 1,
+        lastSyncedAt: null,
+      },
+      period: 'week',
+      rows: [
+        {
+          rank: 1,
+          member: {
+            tag: 'AAA',
+            name: 'Alpha',
+            trophies: 52_250,
+            role: 'member',
+            playerId: null,
+            highestTrophies: null,
+          },
+          change: 42,
+          unavailable: false,
+        },
+      ],
+      unavailable: 0,
+      latestSnapshotAt: null,
+      latestSyncAt: null,
+    };
+
+    const enriched = await loadBrawlToolsClubLogView(
+      view,
+      {
+        windowStart: new Date('2026-11-23T00:00:00.000Z'),
+        windowEnd: new Date('2026-11-29T23:59:59.999Z'),
+      },
+      { tools: client },
+    );
+
+    expect(enriched).toBe(view);
+    expect(client.fetchPlayerHistory).not.toHaveBeenCalled();
   });
 
   it('returns null when no member has a usable BrawlTools delta', async () => {
@@ -230,6 +330,7 @@ describe('club BrawlTools enrichment', () => {
             highestTrophies: null,
           },
           change: 0,
+          unavailable: true,
         },
       ],
       unavailable: 1,

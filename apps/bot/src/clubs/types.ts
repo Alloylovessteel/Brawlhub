@@ -214,10 +214,12 @@ export interface ClubLogView {
   readonly club: ClubRecord;
   readonly period: ClubLogPeriod;
   readonly rows: readonly ClubLogRow[];
-  /** Members shown as 0 because no baseline was stored for the selected period. */
+  /** Members whose trophy delta could not be proven for the selected period. */
   readonly unavailable: number;
   readonly latestSnapshotAt: string | null;
   readonly latestSyncAt: string | null;
+  /** Set when BrawlTools supplied one or more otherwise unavailable deltas. */
+  readonly enrichedFromBrawlTools?: boolean;
 }
 
 export type HistoryPeriod = '7d' | '30d' | '90d' | 'all';

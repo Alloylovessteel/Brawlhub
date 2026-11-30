@@ -39,17 +39,21 @@ function memberDetailOf(member: ClubLogMember): MemberDetail {
 
 /**
  * Rank every roster member by the selected stored trophy delta, sharing ranks
- * on ties. A missing baseline is shown as 0 so daily, weekly and season logs
- * always contain the whole roster rather than only calculable changes.
+ * on ties. Missing baselines stay in the full roster with `unavailable: true`
+ * so the renderer can show `—` instead of inventing a zero.
  */
 export function rankClubLogChanges(
   members: readonly ClubLogMember[],
   period: ClubLogPeriod,
 ): ClubLogRow[] {
-  const rows = members.map((member) => ({
-    member: memberDetailOf(member),
-    change: member.progression?.[period] ?? 0,
-  }));
+  const rows = members.map((member) => {
+    const change = member.progression?.[period];
+    return {
+      member: memberDetailOf(member),
+      change: change ?? 0,
+      unavailable: change === null || change === undefined,
+    };
+  });
 
   rows.sort(
     (a, b) =>
