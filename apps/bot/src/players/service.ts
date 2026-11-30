@@ -41,6 +41,7 @@ import type {
   OfficialBrawlerRef,
   PlayerBattleHistoryView,
   PlayerBattleRecord,
+  PlayerBrawler,
   PlayerBrawlerDetail,
   PlayerBrawlersView,
   PlayerClubRef,
@@ -52,6 +53,7 @@ import type {
   PlayerClubsView,
   PlayerMembershipEvent,
   PlayerMembershipRecord,
+  PlayerProfileStats,
   PlayerProfileView,
   ResolvedPlayerResult,
 } from './types';
@@ -359,6 +361,60 @@ function catalogBrawlerDetail(ref: OfficialBrawlerRef): PlayerBrawlerDetail {
     starPowers: [],
     gears: [],
     hyperCharges: [],
+  };
+}
+
+export interface PlayerBrawlerAggregate {
+  readonly brawlerCount: number;
+  readonly maxedBrawlers: number;
+  readonly averageTrophies: number | null;
+  readonly power10: number;
+  readonly power11: number;
+  readonly starPowers: number;
+  readonly gadgets: number;
+  readonly gears: number;
+  readonly hyperCharges: number;
+}
+
+/** Aggregate the full official brawler list for compact profile summaries. */
+export function aggregatePlayerBrawlers(
+  brawlers: readonly PlayerBrawlerDetail[],
+): PlayerBrawlerAggregate {
+  const trophyValues = brawlers
+    .map((brawler) => brawler.trophies)
+    .filter((value): value is number => typeof value === 'number');
+  const sumAccessory = (key: 'gadgets' | 'starPowers' | 'gears' | 'hyperCharges'): number =>
+    brawlers.reduce((total, brawler) => total + brawler[key].length, 0);
+  return {
+    brawlerCount: brawlers.length,
+    maxedBrawlers: brawlers.filter((brawler) => (brawler.power ?? 0) >= 11).length,
+    averageTrophies:
+      trophyValues.length === 0
+        ? null
+        : Math.floor(trophyValues.reduce((total, value) => total + value, 0) / trophyValues.length),
+    power10: brawlers.filter((brawler) => brawler.power === 10).length,
+    power11: brawlers.filter((brawler) => brawler.power === 11).length,
+    starPowers: sumAccessory('starPowers'),
+    gadgets: sumAccessory('gadgets'),
+    gears: sumAccessory('gears'),
+    hyperCharges: sumAccessory('hyperCharges'),
+  };
+}
+
+function toProfileBrawler(detail: PlayerBrawlerDetail): PlayerBrawler {
+  return {
+    name: detail.name,
+    trophies: detail.trophies ?? 0,
+    highestTrophies: detail.highestTrophies,
+    power: detail.power,
+    rank: detail.rank,
+    prestigeLevel: detail.prestigeLevel,
+    currentWinStreak: detail.currentWinStreak,
+    maxWinStreak: detail.maxWinStreak,
+    gadgets: detail.gadgets.length,
+    starPowers: detail.starPowers.length,
+    gears: detail.gears.length,
+    hyperCharges: detail.hyperCharges.length,
   };
 }
 
@@ -981,32 +1037,36 @@ export async function loadPlayerProfile(
         readMemberships(storedPlayerId(scopedStored), db, scopedStored.lastSyncedAt, staleAfterMs, now, guildClubIds),
       ]);
 
-  const liveBrawlers = live.profile?.brawlers ?? [];
-  const brawlers = liveBrawlers
-    .map((brawler) => ({
-      name: brawler.name,
-      trophies: brawler.trophies,
-      highestTrophies: brawler.highestTrophies ?? null,
-      power: brawler.power ?? null,
-      rank: brawler.rank ?? null,
-      prestigeLevel: brawler.prestigeLevel ?? null,
-      currentWinStreak: brawler.currentWinStreak ?? null,
-      maxWinStreak: brawler.maxWinStreak ?? null,
-      gadgets: Array.isArray(brawler.gadgets) ? brawler.gadgets.length : 0,
-      starPowers: Array.isArray(brawler.starPowers) ? brawler.starPowers.length : 0,
-      gears: Array.isArray(brawler.gears) ? brawler.gears.length : 0,
-      hyperCharges: Array.isArray(brawler.hyperCharges) ? brawler.hyperCharges.length : 0,
-    }))
-    .sort((a, b) => b.trophies - a.trophies)
-    .slice(0, 8);
+  // The live official player payload wins. When it is unavailable, the full
+  // official brawler array stored by sync is the next authoritative source;
+  // the compact `brawlers` preview stays limited to eight entries.
+  const brawlerDetails =
+    live.profile !== null
+      ? parseBrawlerList(live.profile.brawlers)
+      : scopedStored === null
+        ? []
+        : parseStoredBrawlers(await readPlayerProfileExtra(normalized.tag, db));
+  const brawlerStats = aggregatePlayerBrawlers(brawlerDetails);
+  const brawlers = sortPlayerBrawlers(brawlerDetails, 'trophies')
+    .slice(0, 8)
+    .map(toProfileBrawler);
 
-  const stats = live.profile !== null
-    ? {
-        brawlerCount: liveBrawlers.length,
-        totalPrestigeLevels: live.profile.totalPrestigeLevel ?? null,
-        maxedBrawlers: liveBrawlers.filter((b) => (b.power ?? 0) >= 11).length,
-      }
-    : null;
+  const stats: PlayerProfileStats | null =
+    live.profile !== null || brawlerDetails.length > 0
+      ? {
+          brawlerCount: brawlerStats.brawlerCount,
+          totalPrestigeLevels:
+            live.profile?.totalPrestigeLevel ?? scopedStored?.totalPrestigeLevel ?? null,
+          maxedBrawlers: brawlerStats.maxedBrawlers,
+          averageTrophies: brawlerStats.averageTrophies,
+          power10: brawlerStats.power10,
+          power11: brawlerStats.power11,
+          starPowers: brawlerStats.starPowers,
+          gadgets: brawlerStats.gadgets,
+          gears: brawlerStats.gears,
+          hyperCharges: brawlerStats.hyperCharges,
+        }
+      : null;
 
   const apiIssue: PlayerProfileView['apiIssue'] = live.notFound
     ? 'not-found'

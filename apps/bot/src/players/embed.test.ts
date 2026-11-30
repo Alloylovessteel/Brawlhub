@@ -634,6 +634,70 @@ describe('Classic Player embed', () => {
     expect(data.footer?.text).toContain('BrawlTools credited');
   });
 
+  it('uses full official brawler aggregates instead of the compact preview', () => {
+    const data = json(
+      buildMeClassicProfileEmbed(
+        {
+          profile: profile({
+            brawlers: [],
+            stats: {
+              brawlerCount: 108,
+              totalPrestigeLevels: null,
+              maxedBrawlers: 50,
+              averageTrophies: 619,
+              power10: 4,
+              power11: 50,
+              starPowers: 112,
+              gadgets: 142,
+              gears: 112,
+              hyperCharges: 98,
+            },
+          }),
+          progression: classicProgression,
+          tools: { summary: classicSummary() },
+        },
+        config,
+      ),
+    );
+    const field = (name: string) =>
+      (data.fields ?? []).find((candidate) => candidate.name === name)?.value ?? '';
+
+    expect(field('Trophies')).toContain('Average 619');
+    expect(field('Brawlers')).toContain('Unlocked 108');
+    expect(field('Brawlers')).toContain('Power 10 4 • Power 11 50');
+    expect(field('Brawlers')).toContain('Star Powers 112 • Gadgets 142');
+    expect(field('Brawlers')).toContain('Gears 112 • HyperCharges 98');
+    expect(data.footer?.text).toContain('Official stored data only');
+  });
+
+  it('omits brawler accessory counts that no source can prove', () => {
+    const data = json(
+      buildMeClassicProfileEmbed(
+        {
+          profile: profile({
+            brawlers: [],
+            stats: {
+              brawlerCount: 108,
+              totalPrestigeLevels: null,
+              maxedBrawlers: null,
+              averageTrophies: null,
+            },
+          }),
+          progression: classicProgression,
+          tools: { summary: null },
+        },
+        config,
+      ),
+    );
+    const field = (name: string) =>
+      (data.fields ?? []).find((candidate) => candidate.name === name)?.value ?? '';
+
+    expect(field('Brawlers')).toContain('Unlocked 108');
+    expect(field('Brawlers')).not.toContain('Power 10');
+    expect(field('Brawlers')).not.toContain('Star Powers');
+    expect(field('Brawlers')).not.toContain('Gears');
+  });
+
   it('does not credit BrawlTools when every displayed value is official', () => {
     const data = json(
       buildMeClassicProfileEmbed(

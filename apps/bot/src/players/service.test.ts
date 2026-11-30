@@ -389,6 +389,97 @@ describe('player service', () => {
     expect(mocks.getSharedBrawlStarsClient).not.toHaveBeenCalled();
   });
 
+  it('uses stored official brawler details for profile aggregates when the API is not refreshed', async () => {
+    const data = tables();
+    data['players']![0] = {
+      ...PLAYERS[0]!,
+      profile_extra: {
+        brawlers: [
+          {
+            name: 'Shelly', trophies: 1000, power: 11,
+            gadgets: [{ id: 1 }, { id: 2 }], starPowers: [{ id: 1 }, { id: 2 }],
+            gears: [{ id: 1 }], hyperCharges: [],
+          },
+          {
+            name: 'Colt', trophies: 800, power: 10,
+            gadgets: [{ id: 3 }], starPowers: [{ id: 3 }],
+            gears: [], hyperCharges: [{ id: 1 }],
+          },
+        ],
+      },
+    };
+    const db = createFakeDb(data);
+    const client = api();
+
+    const result = await loadPlayerProfile(
+      { tag: '2C0Y', now: NOW, guildId: 'guild-1' },
+      { db: db as never, api: client as never },
+    );
+
+    expect(result.kind).toBe('ok');
+    if (result.kind !== 'ok') return;
+    expect(result.value.source).toBe('stored');
+    expect(result.value.brawlers).toHaveLength(2);
+    expect(result.value.stats).toMatchObject({
+      brawlerCount: 2,
+      maxedBrawlers: 1,
+      averageTrophies: 900,
+      power10: 1,
+      power11: 1,
+      starPowers: 3,
+      gadgets: 3,
+      gears: 1,
+      hyperCharges: 1,
+    });
+    expect(client.getPlayer).not.toHaveBeenCalled();
+  });
+
+  it('aggregates all live brawlers, not only the compact profile preview', async () => {
+    const data = tables();
+    data['players']![0] = { ...PLAYERS[0]!, last_synced_at: OLD };
+    const db = createFakeDb(data);
+    const client = api(vi.fn(async () => ({
+      tag: '#2C0Y',
+      name: 'Live Alpha',
+      trophies: 6100,
+      highscore: 6300,
+      expLevel: 40,
+      club: { tag: '#8QCL', name: 'Alpha Club' },
+      brawlers: [
+        { name: 'Shelly', trophies: 900, power: 11, gadgets: [{ id: 1 }], starPowers: [{ id: 1 }], gears: [], hyperCharges: [] },
+        { name: 'Colt', trophies: 800, power: 10, gadgets: [{ id: 2 }], starPowers: [{ id: 2 }], gears: [{ id: 1 }], hyperCharges: [] },
+        { name: 'Piper', trophies: 700, power: 11, gadgets: [{ id: 3 }], starPowers: [{ id: 3 }], gears: [], hyperCharges: [{ id: 1 }] },
+        { name: 'Bull', trophies: 600, gadgets: [], starPowers: [], gears: [], hyperCharges: [] },
+        { name: 'Nita', trophies: 500, gadgets: [], starPowers: [], gears: [], hyperCharges: [] },
+        { name: 'Jessie', trophies: 400, gadgets: [], starPowers: [], gears: [], hyperCharges: [] },
+        { name: 'Brock', trophies: 300, gadgets: [], starPowers: [], gears: [], hyperCharges: [] },
+        { name: 'Dynamike', trophies: 200, gadgets: [], starPowers: [], gears: [], hyperCharges: [] },
+        { name: 'El Primo', trophies: 100, gadgets: [], starPowers: [], gears: [], hyperCharges: [] },
+      ],
+    })));
+
+    const result = await loadPlayerProfile(
+      { tag: '2C0Y', now: NOW, guildId: 'guild-1' },
+      { db: db as never, api: client as never },
+    );
+
+    expect(result.kind).toBe('ok');
+    if (result.kind !== 'ok') return;
+    expect(result.value.source).toBe('live');
+    expect(result.value.brawlers).toHaveLength(8);
+    expect(result.value.stats).toMatchObject({
+      brawlerCount: 9,
+      maxedBrawlers: 2,
+      averageTrophies: 500,
+      power10: 1,
+      power11: 2,
+      starPowers: 3,
+      gadgets: 3,
+      gears: 1,
+      hyperCharges: 1,
+    });
+  });
+
   it('rejects invalid tags before any query or API call', async () => {
     const db = createFakeDb(tables());
     const client = api();

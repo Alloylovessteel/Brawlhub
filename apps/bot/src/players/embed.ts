@@ -1097,7 +1097,11 @@ export function buildMeClassicProfileEmbed(
     0,
   );
   const averageTrophies =
-    profile.brawlers.length > 0 ? Math.floor(brawlerTrophies / profile.brawlers.length) : null;
+    typeof profile.stats?.averageTrophies === 'number'
+      ? profile.stats.averageTrophies
+      : profile.brawlers.length > 0
+        ? Math.floor(brawlerTrophies / profile.brawlers.length)
+        : null;
   const currentTrophies = formatInteger(profile.player.trophies);
   const highestTrophies = formatInteger(profile.player.highestTrophies);
   const seasonHigh = toolsValue(summary?.seasonHighestTrophies ?? null);
@@ -1173,28 +1177,73 @@ export function buildMeClassicProfileEmbed(
   ]);
 
   const officialRoster = profile.brawlers;
-  const rosterIsTools = officialRoster.length === 0 && (summary?.brawlers.length ?? 0) > 0;
+  const toolsBrawlers = summary?.brawlers ?? [];
+  const rosterIsTools = officialRoster.length === 0 && toolsBrawlers.length > 0;
   if (rosterIsTools) usedBrawlTools = true;
   const roster = rosterIsTools
-    ? (summary?.brawlers ?? []).map((brawler) => ({
-        trophies: 0,
-        power: brawler.power,
+    ? toolsBrawlers.map((brawler) => ({
+        trophies: null as number | null,
+        power: brawler.power ?? null,
         gadgets: brawler.gadgets,
         starPowers: brawler.starPowers,
         gears: brawler.gears,
         hyperCharges: brawler.hyperCharges,
       }))
-    : officialRoster;
-  const unlocked =
-    profile.stats?.brawlerCount ??
-    (roster.length > 0 ? roster.length : toolsValue(summary?.brawlers.length ?? null));
-  const sumAccessory = (key: 'gadgets' | 'starPowers' | 'gears' | 'hyperCharges'): number =>
+    : officialRoster.map((brawler) => ({
+        trophies: brawler.trophies as number | null,
+        power: brawler.power ?? null,
+        gadgets: brawler.gadgets,
+        starPowers: brawler.starPowers,
+        gears: brawler.gears,
+        hyperCharges: brawler.hyperCharges,
+      }));
+  const stats = profile.stats ?? null;
+  const statNumber = (value: number | null | undefined): number | null =>
+    typeof value === 'number' && Number.isFinite(value) ? value : null;
+  const rosterCount = (key: 'gadgets' | 'starPowers' | 'gears' | 'hyperCharges'): number =>
     roster.reduce((total, brawler) => total + (brawler[key] ?? 0), 0);
+  const accessoryCount = (key: 'starPowers' | 'gadgets' | 'gears' | 'hyperCharges'): number | null => {
+    const official = statNumber(stats?.[key]);
+    if (official !== null) return official;
+    const total = rosterCount(key);
+    // A zero from an empty official preview is not proof; BrawlTools rows are.
+    return rosterIsTools || total > 0 ? total : null;
+  };
+  const powerCount = (power: 10 | 11): number | null => {
+    const official = statNumber(power === 10 ? stats?.power10 : stats?.power11);
+    if (official !== null) return official;
+    if (!roster.some((brawler) => brawler.power !== null)) return null;
+    return roster.filter((brawler) => brawler.power === power).length;
+  };
+  const formatCount = (value: number | null): string | null =>
+    value === null ? null : (formatInteger(value) ?? String(value));
+  const pairLine = (parts: readonly (string | null)[]): string | null => {
+    const present = parts.filter((part): part is string => part !== null);
+    return present.length === 0 ? null : present.join(' • ');
+  };
+  const power10 = powerCount(10);
+  const power11 = powerCount(11);
+  const starPowers = accessoryCount('starPowers');
+  const gadgets = accessoryCount('gadgets');
+  const gears = accessoryCount('gears');
+  const hyperCharges = accessoryCount('hyperCharges');
+  const unlocked =
+    statNumber(stats?.brawlerCount) ??
+    (roster.length > 0 ? roster.length : toolsValue(toolsBrawlers.length));
   addField('Brawlers', [
     unlocked === null ? null : `${emoji.trophies} Unlocked ${formatInteger(unlocked) ?? unlocked}`,
-    `Power 10 ${roster.filter((brawler) => brawler.power === 10).length} • Power 11 ${roster.filter((brawler) => brawler.power === 11).length}`,
-    `Star Powers ${formatInteger(sumAccessory('starPowers')) ?? 0} • Gadgets ${formatInteger(sumAccessory('gadgets')) ?? 0}`,
-    `Gears ${formatInteger(sumAccessory('gears')) ?? 0} • HyperCharges ${formatInteger(sumAccessory('hyperCharges')) ?? 0}`,
+    pairLine([
+      power10 === null ? null : `Power 10 ${formatCount(power10)}`,
+      power11 === null ? null : `Power 11 ${formatCount(power11)}`,
+    ]),
+    pairLine([
+      starPowers === null ? null : `Star Powers ${formatCount(starPowers)}`,
+      gadgets === null ? null : `Gadgets ${formatCount(gadgets)}`,
+    ]),
+    pairLine([
+      gears === null ? null : `Gears ${formatCount(gears)}`,
+      hyperCharges === null ? null : `HyperCharges ${formatCount(hyperCharges)}`,
+    ]),
   ]);
 
   const megaPig = profile.player.megaPig;

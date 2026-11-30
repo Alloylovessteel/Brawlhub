@@ -119,6 +119,14 @@ export interface PlayerProfileStats {
   readonly brawlerCount: number | null;
   readonly totalPrestigeLevels: number | null;
   readonly maxedBrawlers: number | null;
+  /** Aggregates over the full official brawler list, not the truncated profile preview. */
+  readonly averageTrophies?: number | null;
+  readonly power10?: number | null;
+  readonly power11?: number | null;
+  readonly starPowers?: number | null;
+  readonly gadgets?: number | null;
+  readonly gears?: number | null;
+  readonly hyperCharges?: number | null;
 }
 
 export interface PlayerProfileView {
