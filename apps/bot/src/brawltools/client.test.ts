@@ -5,6 +5,7 @@ import {
   brawlToolsImageOptionForMode,
   clearBrawlToolsImageCache,
   createBrawlToolsClient,
+  resetBrawlToolsRateLimit,
 } from './client.js';
 
 async function pngBytes(): Promise<Buffer> {
@@ -27,6 +28,7 @@ afterEach(() => {
   delete process.env.BRAWLTOOLS_TIMEOUT_MS;
   delete process.env.BRAWLTOOLS_IMAGE_CACHE_TTL_MS;
   clearBrawlToolsImageCache();
+  resetBrawlToolsRateLimit();
 });
 
 describe('BrawlTools option maps', () => {
@@ -97,7 +99,7 @@ describe('createBrawlToolsClient', () => {
   it('does not cache failed image requests', async () => {
     const fetchFn = vi
       .fn()
-      .mockResolvedValueOnce(response('rate limit', 429, 'application/json'))
+      .mockResolvedValueOnce(response('server error', 500, 'application/json'))
       .mockResolvedValueOnce(response(await pngBytes()));
     const client = createBrawlToolsClient({
       apiKey: null,
@@ -182,6 +184,87 @@ describe('createBrawlToolsClient', () => {
 
     const [, init] = fetchFn.mock.calls[0] as unknown as [string, RequestInit];
     expect((init.headers as Record<string, string>)['X-API-Key']).toBe('env-key');
+  });
+
+  it('stops all calls after a 429 until the breaker is reset', async () => {
+    const fetchFn = vi.fn(async () => response('limit', 429, 'application/json'));
+    const client = createBrawlToolsClient({
+      apiKey: null,
+      baseUrl: 'https://breaker.example.test',
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+
+    await expect(client.fetchPlayerImage('2C0Y', 1)).resolves.toBeNull();
+    await expect(client.fetchRankedHistory('2C0Y')).resolves.toBeNull();
+    expect(fetchFn).toHaveBeenCalledOnce();
+
+    resetBrawlToolsRateLimit();
+    await expect(client.fetchPlayerImage('2C0Y', 1)).resolves.toBeNull();
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects an oversized content-length before reading the body', async () => {
+    const fetchFn = vi.fn(async () =>
+      new Response(new Uint8Array([1, 2, 3]), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'content-length': '99999999' },
+      }),
+    );
+    const client = createBrawlToolsClient({
+      apiKey: null,
+      baseUrl: 'https://content-length.example.test',
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+
+    await expect(client.fetchRankedHistory('2C0Y')).resolves.toBeNull();
+    expect(fetchFn).toHaveBeenCalledOnce();
+  });
+
+  it('caps streamed JSON by bytes instead of buffered characters', async () => {
+    const chunk = new Uint8Array(1024 * 1024).fill(0x61);
+    const fetchFn = vi.fn(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let index = 0; index < 5; index += 1) controller.enqueue(chunk);
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    const client = createBrawlToolsClient({
+      apiKey: null,
+      baseUrl: 'https://stream-cap.example.test',
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+
+    await expect(client.fetchRankedHistory('2C0Y')).resolves.toBeNull();
+  });
+
+  it('shares one in-flight image request between simultaneous clicks', async () => {
+    const deferred: { release: ((bytes: Buffer) => void) | null } = { release: null };
+    const fetchFn = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          deferred.release = (bytes) => resolve(response(bytes));
+        }),
+    );
+    const client = createBrawlToolsClient({
+      apiKey: null,
+      baseUrl: 'https://inflight.example.test',
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+
+    const first = client.fetchPlayerImage('2C0Y', 77);
+    const second = client.fetchPlayerImage('2C0Y', 77);
+    deferred.release?.(await pngBytes());
+    const [firstImage, secondImage] = await Promise.all([first, second]);
+
+    expect(fetchFn).toHaveBeenCalledOnce();
+    expect(firstImage).not.toBeNull();
+    expect(secondImage).toEqual(firstImage);
   });
 });
 

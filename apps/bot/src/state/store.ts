@@ -211,12 +211,35 @@ const MAX_PERSISTENT_STATE_PAGES = 40;
 
 interface PagedStateQuery<T> extends PromiseLike<{ data: T[] | null; error: unknown }> {
   order(column: string, options?: { readonly ascending?: boolean }): PagedStateQuery<T>;
-  range(from: number, to: number): PagedStateQuery<T>;
+  or(filter: string): PagedStateQuery<T>;
+  limit(count: number): PagedStateQuery<T>;
 }
 
 function stateRowKey(value: unknown, columns: readonly string[]): string {
   const row = value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
   return JSON.stringify(columns.map((column) => row[column] ?? null));
+}
+
+function quotePostgrestValue(value: string): string {
+  return `"${value.replace(/[\\"]/g, '\\$&')}"`;
+}
+
+/** Lexicographic `strictly after` filter for a row ordered ascending by `columns`. */
+function keysetFilter(columns: readonly string[], lastRow: unknown): string {
+  const row = lastRow !== null && typeof lastRow === 'object' ? (lastRow as Record<string, unknown>) : {};
+  const values = columns.map((column) => {
+    const raw = row[column];
+    return quotePostgrestValue(raw === null || raw === undefined ? '' : String(raw));
+  });
+  const branches = columns.map((column, index) => {
+    const clause = `${column}.gt.${values[index]}`;
+    if (index === 0) return clause;
+    const prefix = columns
+      .slice(0, index)
+      .map((prefixColumn, position) => `${prefixColumn}.eq.${values[position]}`);
+    return `and(${[...prefix, clause].join(',')})`;
+  });
+  return `or(${branches.join(',')})`;
 }
 
 function chunkStateValues<T>(values: readonly T[], size: number): T[][] {
@@ -227,7 +250,10 @@ function chunkStateValues<T>(values: readonly T[], size: number): T[][] {
   return chunks;
 }
 
-/** Read all rows in deterministic pages, failing closed on repeated keys. */
+/**
+ * Keyset paging over live state tables. Offsets shift when sessions expire or
+ * replays are consumed between pages; a lexicographic cursor cannot skip rows.
+ */
 async function readPagedStateRows<T>(
   context: string,
   build: () => PagedStateQuery<T>,
@@ -235,11 +261,12 @@ async function readPagedStateRows<T>(
 ): Promise<T[]> {
   const rows: T[] = [];
   const seen = new Set<string>();
+  let cursor: unknown = null;
   for (let page = 0; page < MAX_PERSISTENT_STATE_PAGES; page += 1) {
-    const from = page * PERSISTENT_STATE_PAGE_SIZE;
     let query = build();
     for (const column of orderColumns) query = query.order(column, { ascending: true });
-    const { data, error } = await query.range(from, from + PERSISTENT_STATE_PAGE_SIZE - 1);
+    if (cursor !== null) query = query.or(keysetFilter(orderColumns, cursor));
+    const { data, error } = await query.limit(PERSISTENT_STATE_PAGE_SIZE);
     requireOk(error, context);
     const batch = Array.isArray(data) ? data : [];
     for (const row of batch) {
@@ -249,6 +276,7 @@ async function readPagedStateRows<T>(
       rows.push(row);
     }
     if (batch.length < PERSISTENT_STATE_PAGE_SIZE) return rows;
+    cursor = batch[batch.length - 1];
   }
   throw new Error(`${context}: page limit exceeded`);
 }
@@ -806,24 +834,14 @@ export async function createVerificationChallenge(
     return record;
   }
 
+  // Upsert before touching details. A failed re-create must not delete the
+  // details session still backing a live challenge with the same key.
+  const { error } = await db.from('verification_challenges').upsert(challengeToRow(record), {
+    onConflict: 'guild_id,discord_user_id,target_tag',
+  });
+  if (isUniqueViolation(error)) throw new ChallengeConflictError();
+  requireOk(error, 'Create verification challenge');
   await writeChallengeDetails(record);
-
-  try {
-    const { error } = await db.from('verification_challenges').upsert(challengeToRow(record), {
-      onConflict: 'guild_id,discord_user_id,target_tag',
-    });
-    if (isUniqueViolation(error)) throw new ChallengeConflictError();
-    requireOk(error, 'Create verification challenge');
-  } catch (error) {
-    await deletePersistentSession({
-      guildId: record.guildId,
-      command: CHALLENGE_DETAILS_COMMAND,
-      actorDiscordUserId: record.discordUserId,
-      nonce: record.targetTag,
-    });
-    if (error instanceof ChallengeConflictError) throw error;
-    throw error;
-  }
   challenges.set(challengeKey(record), record);
   return record;
 }

@@ -41,4 +41,17 @@ describe('createCompositeComponentHandler unknown prefixes', () => {
       expect.objectContaining({ content: UNKNOWN_COMPONENT_MESSAGE }),
     );
   });
+
+  it('does not dispatch to inherited object properties', async () => {
+    for (const prefix of ['__proto__', 'constructor', 'toString']) {
+      const target = interaction();
+      target.customId = `${prefix}:page:2`;
+
+      await createCompositeComponentHandler({})(target);
+
+      expect(target.reply).toHaveBeenCalledWith(
+        expect.objectContaining({ content: UNKNOWN_COMPONENT_MESSAGE }),
+      );
+    }
+  });
 });

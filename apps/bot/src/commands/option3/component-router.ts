@@ -67,7 +67,8 @@ export function createCleanPrefixComponentHandler(
 ): ComponentHandler {
   return async (interaction) => {
     const [, section, ...suffix] = interaction.customId.split(':');
-    const route = section === undefined ? undefined : routes[section];
+    const route =
+      section !== undefined && Object.hasOwn(routes, section) ? routes[section] : undefined;
     if (route === undefined) {
       await replyUnknownComponent(interaction);
       return;
@@ -187,7 +188,8 @@ export function createCompositeComponentHandler(
 ): ComponentHandler {
   return async (interaction) => {
     const [prefix] = interaction.customId.split(':');
-    const handler = prefix === undefined ? undefined : handlers[prefix];
+    const handler =
+      prefix !== undefined && Object.hasOwn(handlers, prefix) ? handlers[prefix] : undefined;
     if (handler === undefined) {
       // Unknown/retired prefixes used to disappear silently; give explicit,
       // ephemeral feedback when the interaction can still be answered.

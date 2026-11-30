@@ -63,8 +63,63 @@ interface QueryCall {
   readonly operation: 'select' | 'insert' | 'update' | 'delete';
   readonly filters: Row;
   readonly range?: readonly [number, number];
+  readonly or?: string;
+  readonly limit?: number;
   readonly patch?: Row;
   readonly row?: Row;
+}
+
+function unquotePostgrestValue(value: string): string {
+  if (value.startsWith('"') && value.endsWith('"')) {
+    return value.slice(1, -1).replace(/\\(["\\])/g, '$1');
+  }
+  return value;
+}
+
+function splitConditions(value: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let quoted = false;
+  let start = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const char = value[index];
+    if (char === '"' && value[index - 1] !== '\\') quoted = !quoted;
+    if (quoted) continue;
+    if (char === '(') depth += 1;
+    else if (char === ')') depth -= 1;
+    else if (char === ',' && depth === 0) {
+      parts.push(value.slice(start, index));
+      start = index + 1;
+    }
+  }
+  parts.push(value.slice(start));
+  return parts;
+}
+
+/** Minimal evaluator for the lexicographic keyset filters used by the service. */
+function matchesKeysetFilter(row: Row, filter: string): boolean {
+  if (!filter.startsWith('or(') || !filter.endsWith(')')) return true;
+  return splitConditions(filter.slice(3, -1)).some((branch) => {
+    const conditions =
+      branch.startsWith('and(') && branch.endsWith(')')
+        ? splitConditions(branch.slice(4, -1))
+        : [branch];
+    return conditions.every((condition) => {
+      const match = /^([a-z_]+)\.(eq|gt|lt)\.(.+)$/.exec(condition);
+      if (match === null || match[1] === undefined || match[2] === undefined || match[3] === undefined) {
+        return false;
+      }
+      const column = match[1];
+      const operator = match[2];
+      const rawValue = match[3];
+      const actual = row[column];
+      if (actual === null || actual === undefined) return false;
+      const value = String(actual);
+      const expected = unquotePostgrestValue(rawValue);
+      if (operator === 'eq') return value === expected;
+      return operator === 'gt' ? value > expected : value < expected;
+    });
+  });
 }
 
 const GUILD_ID = '111111111111111111';
@@ -112,7 +167,17 @@ function createFakeDb() {
       patch: Row | null;
       row: Row | null;
       range: readonly [number, number] | null;
-    } = { operation: 'select', filters: {}, patch: null, row: null, range: null };
+      or: string | null;
+      limit: number | null;
+    } = {
+      operation: 'select',
+      filters: {},
+      patch: null,
+      row: null,
+      range: null,
+      or: null,
+      limit: null,
+    };
     const builder: any = {};
 
     function rowsForTable(): Row[] {
@@ -129,6 +194,8 @@ function createFakeDb() {
         operation: state.operation,
         filters: { ...state.filters },
         ...(state.range === null ? {} : { range: state.range }),
+        ...(state.or === null ? {} : { or: state.or }),
+        ...(state.limit === null ? {} : { limit: state.limit }),
         ...(state.operation === 'update' && state.patch !== null ? { patch: state.patch } : {}),
         ...(state.operation === 'insert' && state.row !== null ? { row: state.row } : {}),
       };
@@ -139,11 +206,11 @@ function createFakeDb() {
     async function execute(): Promise<{ data: unknown; error: null }> {
       if (state.operation === 'select') {
         recordCall();
-        const rows = rowsForTable();
-        return {
-          data: state.range === null ? rows : rows.slice(state.range[0], state.range[1] + 1),
-          error: null,
-        };
+        let rows = rowsForTable();
+        if (state.or !== null) rows = rows.filter((row) => matchesKeysetFilter(row, state.or!));
+        if (state.range !== null) rows = rows.slice(state.range[0], state.range[1] + 1);
+        if (state.limit !== null) rows = rows.slice(0, state.limit);
+        return { data: rows, error: null };
       }
       recordCall();
       if (state.operation === 'insert') {
@@ -169,6 +236,14 @@ function createFakeDb() {
     builder.order = () => builder;
     builder.range = (start: number, end: number) => {
       state.range = [start, end];
+      return builder;
+    };
+    builder.or = (filter: string) => {
+      state.or = filter;
+      return builder;
+    };
+    builder.limit = (count: number) => {
+      state.limit = count;
       return builder;
     };
     builder.eq = (field: string, value: unknown) => {
@@ -627,7 +702,7 @@ describe('verified members outside tracked clubs', () => {
     expect(result.rolesAdded).toBe(1);
   });
 
-  it('pages the active assignment ledger past the REST row cap', async () => {
+  it('keyset-pages the active assignment ledger past the REST row cap', async () => {
     const fake = createFakeDb();
     fake.tables.guild_role_assignments = Array.from({ length: 1200 }, (_, index) => ({
       guild_id: GUILD_ID,
@@ -669,11 +744,13 @@ describe('verified members outside tracked clubs', () => {
     });
 
     expect(result.kind).toBe('ok');
-    expect(
-      fake.calls
-        .filter((call) => call.table === 'guild_role_assignments' && call.operation === 'select')
-        .map((call) => call.range),
-    ).toEqual([[0, 499], [500, 999], [1000, 1499]]);
+    const reads = fake.calls.filter(
+      (call) => call.table === 'guild_role_assignments' && call.operation === 'select',
+    );
+    expect(reads).toHaveLength(3);
+    expect(reads[0]?.or).toBeUndefined();
+    expect(reads.slice(1).every((call) => call.or?.includes('assigned_at.gt.'))).toBe(true);
+    expect(reads.every((call) => call.limit === 500)).toBe(true);
   });
 });
 

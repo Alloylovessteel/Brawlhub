@@ -60,12 +60,35 @@ const MAX_ROLE_PAGES = 40;
 
 interface PagedRoleQuery<T> extends PromiseLike<{ data: T[] | null; error: unknown }> {
   order(column: string, options?: { readonly ascending?: boolean }): PagedRoleQuery<T>;
-  range(from: number, to: number): PagedRoleQuery<T>;
+  or(filter: string): PagedRoleQuery<T>;
+  limit(count: number): PagedRoleQuery<T>;
 }
 
 function roleRowKey(value: unknown, columns: readonly string[]): string {
   const row = record(value) ?? {};
   return JSON.stringify(columns.map((column) => row[column] ?? null));
+}
+
+function quotePostgrestValue(value: string): string {
+  return `"${value.replace(/[\\"]/g, '\\$&')}"`;
+}
+
+/** Lexicographic `strictly after` filter for a row ordered ascending by `columns`. */
+function keysetFilter(columns: readonly string[], lastRow: unknown): string {
+  const row = record(lastRow) ?? {};
+  const values = columns.map((column) => {
+    const raw = row[column];
+    return quotePostgrestValue(raw === null || raw === undefined ? '' : String(raw));
+  });
+  const branches = columns.map((column, index) => {
+    const clause = `${column}.gt.${values[index]}`;
+    if (index === 0) return clause;
+    const prefix = columns
+      .slice(0, index)
+      .map((prefixColumn, position) => `${prefixColumn}.eq.${values[position]}`);
+    return `and(${[...prefix, clause].join(',')})`;
+  });
+  return `or(${branches.join(',')})`;
 }
 
 function chunkRoleValues<T>(values: readonly T[], size: number): T[][] {
@@ -76,7 +99,7 @@ function chunkRoleValues<T>(values: readonly T[], size: number): T[][] {
   return chunks;
 }
 
-/** PostgREST caps unbounded reads, so every role-automation read is paged. */
+/** Keyset paging so concurrent assignment writes cannot shift a page boundary. */
 async function readPagedRoleRows<T>(
   context: string,
   build: () => PagedRoleQuery<T>,
@@ -84,11 +107,12 @@ async function readPagedRoleRows<T>(
 ): Promise<T[]> {
   const rows: T[] = [];
   const seen = new Set<string>();
+  let cursor: unknown = null;
   for (let page = 0; page < MAX_ROLE_PAGES; page += 1) {
-    const from = page * ROLE_PAGE_SIZE;
     let query = build();
     for (const column of orderColumns) query = query.order(column, { ascending: true });
-    const { data, error } = await query.range(from, from + ROLE_PAGE_SIZE - 1);
+    if (cursor !== null) query = query.or(keysetFilter(orderColumns, cursor));
+    const { data, error } = await query.limit(ROLE_PAGE_SIZE);
     requireOk(error as { message?: string } | null | undefined, context);
     const batch = Array.isArray(data) ? data : [];
     for (const row of batch) {
@@ -98,6 +122,7 @@ async function readPagedRoleRows<T>(
       rows.push(row);
     }
     if (batch.length < ROLE_PAGE_SIZE) return rows;
+    cursor = batch[batch.length - 1];
   }
   throw new Error(`${context}: page limit exceeded`);
 }
@@ -204,7 +229,7 @@ interface DesiredRole {
 interface DesiredAssignment {
   readonly discordUserId: string;
   readonly profileId: string | null;
-  readonly playerId: string;
+  readonly playerId: string | null;
   readonly roles: ReadonlyMap<string, DesiredRole>;
 }
 
@@ -736,7 +761,7 @@ async function applyForMember(input: {
     effectiveDesired = {
       discordUserId: input.member.id,
       profileId: input.desired?.profileId ?? null,
-      playerId: input.desired?.playerId ?? '',
+      playerId: input.desired?.playerId ?? null,
       roles,
     };
   }
@@ -756,6 +781,27 @@ async function applyForMember(input: {
     removed: applied.removed,
     heldRoleIds: [...input.member.roles.cache.keys()],
   });
+}
+
+type ApplyForMemberInput = Parameters<typeof applyForMember>[0];
+
+/** One bad member must not stop the remaining reconciliation work. */
+async function applyForMemberSafely(
+  input: ApplyForMemberInput,
+  partialErrors: string[],
+): Promise<void> {
+  try {
+    await applyForMember(input);
+  } catch (error) {
+    input.counts.errorCount += 1;
+    const message = errorMessage(error);
+    partialErrors.push(`${input.member.id}: ${message}`);
+    logger.warn('Could not reconcile roles for a member', {
+      guildId: input.guildId,
+      discordUserId: input.member.id,
+      error: message,
+    });
+  }
 }
 
 async function startSyncRun(guildId: string, db: SupabaseClient): Promise<string> {
@@ -1269,14 +1315,17 @@ export async function reconcileGuildRoles(
         partialErrors.push(`${discordUserId}: ${lookup.error}`);
         continue;
       }
-      await applyForMember({
-        guildId: parsedGuildId,
-        member: lookup.member,
-        desired,
-        context,
-        db,
-        counts,
-      });
+      await applyForMemberSafely(
+        {
+          guildId: parsedGuildId,
+          member: lookup.member,
+          desired,
+          context,
+          db,
+          counts,
+        },
+        partialErrors,
+      );
     }
 
     if (members !== null) {
@@ -1287,15 +1336,18 @@ export async function reconcileGuildRoles(
       for (const [discordUserId, member] of members) {
         if (processed.has(discordUserId) || linkedUserIds.has(discordUserId)) continue;
         processed.add(discordUserId);
-        await applyForMember({
-          guildId: parsedGuildId,
-          member,
-          desired: undefined,
-          context,
-          db,
-          counts,
-          addUnverifiedRoles: true,
-        });
+        await applyForMemberSafely(
+          {
+            guildId: parsedGuildId,
+            member,
+            desired: undefined,
+            context,
+            db,
+            counts,
+            addUnverifiedRoles: true,
+          },
+          partialErrors,
+        );
       }
     }
 
@@ -1309,14 +1361,17 @@ export async function reconcileGuildRoles(
         processed.add(discordUserId);
         const lookup = await lookupMember(guild, discordUserId);
         if (lookup.status === 'found') {
-          await applyForMember({
-            guildId: parsedGuildId,
-            member: lookup.member,
-            desired: undefined,
-            context,
-            db,
-            counts,
-          });
+          await applyForMemberSafely(
+            {
+              guildId: parsedGuildId,
+              member: lookup.member,
+              desired: undefined,
+              context,
+              db,
+              counts,
+            },
+            partialErrors,
+          );
           continue;
         }
         if (lookup.status === 'missing') {
@@ -1335,14 +1390,17 @@ export async function reconcileGuildRoles(
           context.ledger.has(roleId),
         );
         if (!holdsManagedRole && !context.assignments.has(member.id)) continue;
-        await applyForMember({
-          guildId: parsedGuildId,
-          member,
-          desired: undefined,
-          context,
-          db,
-          counts,
-        });
+        await applyForMemberSafely(
+          {
+            guildId: parsedGuildId,
+            member,
+            desired: undefined,
+            context,
+            db,
+            counts,
+          },
+          partialErrors,
+        );
       }
 
       // Users who left the guild (or lost their link) have no member object to
@@ -1353,7 +1411,7 @@ export async function reconcileGuildRoles(
       }
     }
 
-    const status = memberListError === null ? 'completed' : 'partial';
+    const status = memberListError === null && partialErrors.length === 0 ? 'completed' : 'partial';
     await finishSyncRun({
       db,
       runId,

@@ -198,4 +198,64 @@ describe('/player BrawlTools insights', () => {
     expect(embedValue(payload, 1)).toContain('12,000');
     expect(embedFooter(payload)).toContain('Stored BrawlHub data');
   });
+
+  it('renders single bullets and keeps large ranked fields within Discord limits', async () => {
+    const seasons = Array.from({ length: 40 }, (_, index) => ({
+      season: 151 - index,
+      entries: 22,
+      firstTimestamp: 1_795_107_600,
+      lastTimestamp: 1_795_971_600,
+      start: { rank: 14, points: 5_249 },
+      end: { rank: 15, points: 5_924 },
+      highest: { rank: 16, points: 6_381 },
+    }));
+    const items = Array.from({ length: 40 }, (_, index) => ({
+      timestamp: 1_795_971_600 + index,
+      season: 151,
+      rank: 15,
+      points: 5_924,
+      trophies: 9_900,
+    }));
+    tools({
+      fetchRankedHistory: vi.fn(async () => ({ season: null, entries: 80, seasons, items })),
+    });
+    const mock = interaction();
+
+    await handlePlayerRankedHistory(mock as never);
+
+    const payload = (mock.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as Record<
+      string,
+      unknown
+    >;
+    const embed = (payload.embeds as { toJSON: () => Record<string, unknown> }[])[0]?.toJSON();
+    const fields = embed?.fields as { value: string }[];
+    expect(fields.length).toBeGreaterThan(0);
+    for (const field of fields) {
+      expect(field.value.length).toBeLessThanOrEqual(1024);
+      expect(field.value).not.toContain('• •');
+    }
+  });
+
+  it('marks positive trophy deltas with an explicit plus sign', async () => {
+    tools({
+      fetchTrophySeasonHistory: vi.fn(async () => [
+        {
+          trophySeason: 55,
+          timestamp: 1_793_858_472,
+          trophyStart: 86_475,
+          trophyEnd: 89_158,
+          push: 2_683,
+        },
+      ]),
+    });
+    const mock = interaction();
+
+    await handlePlayerTrophySeasons(mock as never);
+
+    const payload = (mock.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as Record<
+      string,
+      unknown
+    >;
+    expect(embedValue(payload)).toContain('(+2,683)');
+  });
 });

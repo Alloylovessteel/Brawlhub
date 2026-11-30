@@ -1,3 +1,4 @@
+import { createLogger } from '@brawlhub/logging';
 import { EmbedBuilder, SlashCommandBuilder, type AutocompleteInteraction, type ChatInputCommandInteraction } from 'discord.js';
 import { createBrawlToolsClient, type BrawlToolsRankedHistory, type BrawlToolsTrophySeason, type BrawlToolsPushEntry } from '../brawltools/client.js';
 import { EMBED_COLORS } from '../discord/embed-style';
@@ -14,8 +15,10 @@ import { replyPlayerLookupFailure, respondWithPlayerChoices } from './player-uti
  */
 
 const PLAYER_NAME_LIMIT = 60;
+const EMBED_FIELD_LIMIT = 1024;
 const BRAWLTOOLS_FOOTER = 'BrawlTools data · official Brawl Stars API remains authoritative';
 const STORED_FOOTER = 'Stored BrawlHub data · official Brawl Stars snapshots';
+const logger = createLogger('bot');
 
 function tagOption(command: SlashCommandBuilder): SlashCommandBuilder {
   command.addStringOption((option) =>
@@ -65,10 +68,45 @@ function rank(value: number | null): string {
   return value === null ? 'Unranked' : `Rank ${value}`;
 }
 
+const graphemeSegmenter =
+  typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+
+/** Truncate before escaping so a trailing `\` or half an emoji is never exposed. */
+function truncateBeforeEscape(value: string, limit: number): string {
+  if (limit <= 0) return '';
+  if (graphemeSegmenter === null) return Array.from(value).slice(0, limit).join('');
+  let result = '';
+  let codePoints = 0;
+  for (const { segment } of graphemeSegmenter.segment(value)) {
+    const width = Array.from(segment).length;
+    if (codePoints + width > limit) break;
+    result += segment;
+    codePoints += width;
+  }
+  return result;
+}
+
+/** Fit a markdown list into a Discord field by dropping whole lines. */
+function fitField(title: string, lines: readonly string[], empty: string): string {
+  const kept = [...lines];
+  while (kept.length > 0) {
+    const value = mdSection(title, mdList(kept));
+    if (value.length <= EMBED_FIELD_LIMIT) return value;
+    kept.pop();
+  }
+  return mdSection(title, empty).slice(0, EMBED_FIELD_LIMIT);
+}
+
 async function attempt<T>(load: () => Promise<T | null>): Promise<T | null> {
   try {
     return await load();
-  } catch {
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Player insight data failed; using stored data', {
+      error: message.slice(0, 300),
+    });
     return null;
   }
 }
@@ -94,7 +132,7 @@ function baseEmbed(title: string, player: PlayerProfileView, source: string): Em
   return new EmbedBuilder()
     .setColor(EMBED_COLORS.player)
     .setTitle(title)
-    .setDescription(`Player \`#${escapeMarkdown(player.player.tag)}\` · ${escapeMarkdown(player.player.name).slice(0, PLAYER_NAME_LIMIT)}`)
+    .setDescription(`Player \`#${escapeMarkdown(player.player.tag)}\` · ${escapeMarkdown(truncateBeforeEscape(player.player.name, PLAYER_NAME_LIMIT))}`)
     .setFooter({ text: source });
 }
 
@@ -110,20 +148,23 @@ async function resolveProfile(
   return result.value;
 }
 
-function rankedLines(history: BrawlToolsRankedHistory): readonly string[] {
+function rankedSections(history: BrawlToolsRankedHistory): {
+  readonly seasons: readonly string[];
+  readonly recent: readonly string[];
+} {
   const seasons = [...history.seasons]
     .sort((left, right) => right.season - left.season)
-    .slice(0, 8)
+    .slice(0, 6)
     .map((season) =>
-      `• Season ${season.season}: ${rank(season.end.rank)} ${number(season.end.points)} pts · peak ${rank(season.highest.rank)} ${number(season.highest.points)} (${season.entries} samples)`,
+      `Season ${season.season}: ${rank(season.end.rank)} ${number(season.end.points)} pts · peak ${rank(season.highest.rank)} ${number(season.highest.points)} (${season.entries} samples)`,
     );
   const recent = history.items
-    .slice(0, 10)
+    .slice(0, 5)
     .map(
       (item) =>
-        `• ${date(item.timestamp)} · S${item.season} · ${rank(item.rank)} ${number(item.points)} pts${item.trophies === null ? '' : ` · ${number(item.trophies)} trophies`}`,
+        `${date(item.timestamp)} · S${item.season} · ${rank(item.rank)} ${number(item.points)} pts${item.trophies === null ? '' : ` · ${number(item.trophies)} trophies`}`,
     );
-  return [...seasons, ...(seasons.length > 0 && recent.length > 0 ? [''] : []), ...recent];
+  return { seasons, recent };
 }
 
 export async function handlePlayerRankedHistory(
@@ -137,10 +178,28 @@ export async function handlePlayerRankedHistory(
   const ranked = await attempt(() =>
     createBrawlToolsClient().fetchRankedHistory(tag, { limit: 20 }),
   );
-  let lines: readonly string[];
+  const fields: { readonly name: string; readonly value: string }[] = [];
   let source = BRAWLTOOLS_FOOTER;
   if (ranked !== null && ranked.seasons.length + ranked.items.length > 0) {
-    lines = rankedLines(ranked);
+    const sections = rankedSections(ranked);
+    if (sections.seasons.length > 0) {
+      fields.push({
+        name: 'Season summaries',
+        value: fitField('History', sections.seasons, 'No ranked seasons are available yet.'),
+      });
+    }
+    if (sections.recent.length > 0) {
+      fields.push({
+        name: 'Recent ranked snapshots',
+        value: fitField('History', sections.recent, 'No ranked snapshots are available yet.'),
+      });
+    }
+    if (fields.length === 0) {
+      fields.push({
+        name: 'Recent ranked snapshots',
+        value: fitField('History', [], 'No ranked snapshots are available yet.'),
+      });
+    }
   } else {
     const history = await loadPlayerHistory({
       tag,
@@ -148,29 +207,29 @@ export async function handlePlayerRankedHistory(
       guildId: interaction.guildId,
       now: new Date(),
     });
-    lines =
+    const lines =
       history.kind === 'ok'
         ? history.value.points
             .slice(-10)
             .reverse()
-            .map((point) => `• ${point.capturedAt.slice(0, 10)} · ${number(point.trophies)} trophies`)
+            .map((point) => `${point.capturedAt.slice(0, 10)} · ${number(point.trophies)} trophies`)
         : ['Ranked season data is not stored by BrawlHub.'];
+    fields.push({
+      name: 'Recent ranked snapshots',
+      value: fitField('History', lines, 'No ranked snapshots are available yet.'),
+    });
     source = STORED_FOOTER;
   }
 
   await interaction.editReply({
-    embeds: [
-      baseEmbed('Ranked Season History', player, source).addFields({
-        name: 'Recent ranked snapshots',
-        value: mdSection(
-          lines.length === 0 ? 'No data' : 'History',
-          lines.length === 0 ? 'No ranked snapshots are available yet.' : mdList(lines),
-        ).slice(0, 1024),
-      }),
-    ],
+    embeds: [baseEmbed('Ranked Season History', player, source).addFields(...fields)],
     components: [],
     allowedMentions: { parse: [] },
   });
+}
+
+function signed(value: number | null): string {
+  return value === null ? '—' : value > 0 ? `+${number(value)}` : number(value);
 }
 
 function trophySeasonLines(seasons: readonly BrawlToolsTrophySeason[]): readonly string[] {
@@ -180,9 +239,9 @@ function trophySeasonLines(seasons: readonly BrawlToolsTrophySeason[]): readonly
     .map((season) => {
       const delta =
         season.trophyStart === null || season.trophyEnd === null
-          ? number(season.push)
-          : `${number(season.trophyStart)} → ${number(season.trophyEnd)} (${number(season.trophyEnd - season.trophyStart)})`;
-      return `• Trophy season ${season.trophySeason} · ${date(season.timestamp)} · ${delta}`;
+          ? signed(season.push)
+          : `${number(season.trophyStart)} → ${number(season.trophyEnd)} (${signed(season.trophyEnd - season.trophyStart)})`;
+      return `Trophy season ${season.trophySeason} · ${date(season.timestamp)} · ${delta}`;
     });
 }
 
@@ -212,7 +271,7 @@ export async function handlePlayerTrophySeasons(
       history.kind === 'ok'
         ? history.value.points
             .slice(-10)
-            .map((point) => `• ${point.capturedAt.slice(0, 10)} · ${number(point.trophies)} trophies`)
+            .map((point) => `${point.capturedAt.slice(0, 10)} · ${number(point.trophies)} trophies`)
         : ['No stored trophy snapshots are available yet.'];
     source = STORED_FOOTER;
   }
@@ -221,10 +280,7 @@ export async function handlePlayerTrophySeasons(
     embeds: [
       baseEmbed('Trophy Season History', player, source).addFields({
         name: 'Season pushes',
-        value: mdSection(
-          lines.length === 0 ? 'No data' : 'Snapshots',
-          lines.length === 0 ? 'No trophy seasons are available yet.' : mdList(lines),
-        ).slice(0, 1024),
+        value: fitField('Snapshots', lines, 'No trophy seasons are available yet.'),
       }),
     ],
     components: [],
@@ -242,7 +298,7 @@ function pushLines(
     .map((entry) => {
       const peak = number(entry.highestTrophies);
       const current = number(entry.trophies);
-      return `• ${nameForId(details, entry.id)} · ${peak} peak · ${current} current`;
+      return `${nameForId(details, entry.id)} · ${peak} peak · ${current} current`;
     });
 }
 
@@ -250,7 +306,7 @@ function storedBrawlerLines(brawlers: readonly PlayerBrawler[]): readonly string
   return [...brawlers]
     .sort((left, right) => right.trophies - left.trophies)
     .slice(0, 10)
-    .map((brawler) => `• ${escapeMarkdown(brawler.name)} · ${number(brawler.trophies)} trophies`);
+    .map((brawler) => `${escapeMarkdown(brawler.name)} · ${number(brawler.trophies)} trophies`);
 }
 
 export async function handlePlayerPushStats(
@@ -274,10 +330,7 @@ export async function handlePlayerPushStats(
     embeds: [
       baseEmbed('Trophy Push Stats', player, useBrawlTools ? BRAWLTOOLS_FOOTER : STORED_FOOTER).addFields({
         name: useBrawlTools ? 'Top BrawlTools pushes' : 'Top stored brawlers',
-        value: mdSection(
-          lines.length === 0 ? 'No data' : 'Leaders',
-          lines.length === 0 ? 'No brawler trophy records are available yet.' : mdList(lines),
-        ).slice(0, 1024),
+        value: fitField('Leaders', lines, 'No brawler trophy records are available yet.'),
       }),
     ],
     components: [],
@@ -303,10 +356,10 @@ export async function handlePlayerBestPerformance(
     ? pushLines(push, details).slice(0, 5)
     : storedBrawlerLines(player.brawlers).slice(0, 5);
   const stats = [
-    `• Current trophies: ${number(player.player.trophies)}`,
-    `• Highest trophies: ${number(player.player.highestTrophies)}`,
-    `• Fame: ${number(player.player.fame)}`,
-    `• Ranked Elo: ${number(player.player.rankedElo)}`,
+    `Current trophies: ${number(player.player.trophies)}`,
+    `Highest trophies: ${number(player.player.highestTrophies)}`,
+    `Fame: ${number(player.player.fame)}`,
+    `Ranked Elo: ${number(player.player.rankedElo)}`,
   ];
 
   await interaction.editReply({
@@ -315,12 +368,9 @@ export async function handlePlayerBestPerformance(
         .addFields(
           {
             name: 'Best brawler records',
-            value: mdSection(
-              'Leaders',
-              highlights.length === 0 ? 'No brawler records are available yet.' : mdList(highlights),
-            ).slice(0, 1024),
+            value: fitField('Leaders', highlights, 'No brawler records are available yet.'),
           },
-          { name: 'Profile peaks', value: mdList(stats).slice(0, 1024) },
+          { name: 'Profile peaks', value: mdList(stats).slice(0, EMBED_FIELD_LIMIT) },
         ),
     ],
     components: [],

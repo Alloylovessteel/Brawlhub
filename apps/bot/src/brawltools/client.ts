@@ -25,6 +25,8 @@ const MAX_IMAGE_CACHE_BYTES = 64 * 1024 * 1024;
 const MAX_JSON_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const MAX_INPUT_PIXELS = 24_000_000;
+/** One 429 stops all BrawlTools calls until the cooldown expires. */
+const RATE_LIMIT_COOLDOWN_MS = 60_000;
 const TAG_PATTERN = /^[0289CGJLPQRUVY]{3,10}$/;
 const NUMERIC_ID_PATTERN = /^\d{1,12}$/;
 
@@ -106,9 +108,24 @@ function readImageCacheTtlMs(): number {
 const imageCache = new Map<string, { expiresAt: number; image: Buffer }>();
 let imageCacheBytes = 0;
 
+const inFlightImages = new Map<string, Promise<Buffer | null>>();
+let rateLimitedUntil = 0;
+let rateLimitLogged = false;
+
 export function clearBrawlToolsImageCache(): void {
   imageCache.clear();
   imageCacheBytes = 0;
+  inFlightImages.clear();
+}
+
+/** Test/ops hook to clear the shared rate-limit breaker. */
+export function resetBrawlToolsRateLimit(): void {
+  rateLimitedUntil = 0;
+  rateLimitLogged = false;
+}
+
+export function isBrawlToolsRateLimited(now = Date.now()): boolean {
+  return now < rateLimitedUntil;
 }
 
 function imageCacheKey(
@@ -326,8 +343,88 @@ export function createBrawlToolsClient(options: BrawlToolsClientOptions = {}): B
     return `${baseUrl}${path}${suffix === '' ? '' : `?${suffix}`}`;
   }
 
-  /** Shared GET with header auth, timeout and sanitized failure logging. */
-  async function get(path: string, query: Readonly<Record<string, number | string | null | undefined>>, label: string): Promise<Response | null> {
+  async function cancelBody(response: Response): Promise<void> {
+    try {
+      await response.body?.cancel();
+    } catch {
+      // A body that cannot be cancelled is already unusable; never mask the
+      // original rate-limit or HTTP failure with a cleanup error.
+    }
+  }
+
+  /** Read a body inside the request timeout, rejecting oversized streams early. */
+  async function readBoundedBody(
+    response: Response,
+    maxBytes: number,
+    label: string,
+  ): Promise<Buffer | null> {
+    const declared = Number(response.headers.get('content-length'));
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      logger.warn(`BrawlTools ${label} declared an oversized body; using local data`, {
+        bytes: declared,
+      });
+      await cancelBody(response);
+      return null;
+    }
+
+    const reader = response.body?.getReader();
+    if (reader === undefined) {
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) {
+        logger.warn(`BrawlTools ${label} had an unusable size; using local data`, {
+          bytes: bytes.byteLength,
+        });
+        return null;
+      }
+      return bytes;
+    }
+
+    const chunks: Buffer[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value === undefined) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel();
+          logger.warn(`BrawlTools ${label} stream exceeded its size limit; using local data`, {
+            bytes: total,
+          });
+          return null;
+        }
+        chunks.push(Buffer.from(value));
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // cancel() may already have released the lock.
+      }
+    }
+    if (total === 0) {
+      logger.warn(`BrawlTools ${label} returned an empty body; using local data`);
+      return null;
+    }
+    return Buffer.concat(chunks, total);
+  }
+
+  /**
+   * Shared GET with header auth, one 429 breaker, and a timeout that covers the
+   * full body read. Callers get bytes rather than a live Response so no read can
+   * outlive the AbortController timer.
+   */
+  async function get(
+    path: string,
+    query: Readonly<Record<string, number | string | null | undefined>>,
+    label: string,
+    maxBytes: number,
+  ): Promise<{ readonly bytes: Buffer; readonly contentType: string } | null> {
+    const now = Date.now();
+    if (now < rateLimitedUntil) return null;
+    if (rateLimitLogged) rateLimitLogged = false;
+
     const headers: Record<string, string> = { Accept: 'application/json, image/png, image/jpeg' };
     if (apiKey !== undefined) headers['X-API-Key'] = apiKey;
     const controller = new AbortController();
@@ -339,12 +436,25 @@ export function createBrawlToolsClient(options: BrawlToolsClientOptions = {}): B
         signal: controller.signal,
       });
       if (!response.ok) {
-        logger.warn(`BrawlTools ${label} unavailable; using local data`, {
-          status: response.status,
-        });
+        if (response.status === 429) {
+          rateLimitedUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
+          if (!rateLimitLogged) {
+            logger.warn(`BrawlTools ${label} rate-limited; pausing enrichment`, {
+              status: response.status,
+            });
+            rateLimitLogged = true;
+          }
+        } else {
+          logger.warn(`BrawlTools ${label} unavailable; using local data`, {
+            status: response.status,
+          });
+        }
+        await cancelBody(response);
         return null;
       }
-      return response;
+      const bytes = await readBoundedBody(response, maxBytes, label);
+      if (bytes === null) return null;
+      return { bytes, contentType: response.headers.get('content-type') ?? '' };
     } catch (error) {
       logger.warn(`BrawlTools ${label} failed; using local data`, {
         error: redact(error instanceof Error ? error.message : String(error), apiKey),
@@ -360,9 +470,9 @@ export function createBrawlToolsClient(options: BrawlToolsClientOptions = {}): B
     query: Readonly<Record<string, number | string | null | undefined>>,
     label: string,
   ): Promise<unknown | null> {
-    const response = await get(path, query, label);
-    if (response === null) return null;
-    const contentType = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase();
+    const body = await get(path, query, label, MAX_JSON_BYTES);
+    if (body === null) return null;
+    const contentType = body.contentType.split(';')[0]?.trim().toLowerCase();
     if (contentType !== 'application/json' && !contentType?.includes('json')) {
       logger.warn(`BrawlTools ${label} returned an unexpected content type; using local data`, {
         contentType: contentType ?? null,
@@ -370,13 +480,37 @@ export function createBrawlToolsClient(options: BrawlToolsClientOptions = {}): B
       return null;
     }
     try {
-      const text = await response.text();
-      if (text.length === 0 || text.length > MAX_JSON_BYTES) return null;
-      const body: unknown = JSON.parse(text);
-      if (!isRecord(body) || num(body.timestamp) === null || !isRecord(body.data)) return null;
-      return body.data;
+      const text = body.bytes.toString('utf8');
+      if (text.length === 0 || body.bytes.byteLength > MAX_JSON_BYTES) return null;
+      const parsed: unknown = JSON.parse(text);
+      if (!isRecord(parsed) || num(parsed.timestamp) === null || !isRecord(parsed.data)) return null;
+      return parsed.data;
     } catch (error) {
       logger.warn(`BrawlTools ${label} returned invalid JSON; using local data`, {
+        error: redact(error instanceof Error ? error.message : String(error), apiKey),
+      });
+      return null;
+    }
+  }
+
+  async function fetchPng(
+    path: string,
+    query: Readonly<Record<string, number | string | null | undefined>>,
+    label: string,
+  ): Promise<Buffer | null> {
+    const body = await get(path, query, label, MAX_IMAGE_BYTES);
+    if (body === null) return null;
+    const contentType = body.contentType.split(';')[0]?.trim().toLowerCase();
+    if (contentType !== 'image/png' && contentType !== 'image/jpeg') {
+      logger.warn(`BrawlTools ${label} returned an unexpected content type; using local image`, {
+        contentType: contentType ?? null,
+      });
+      return null;
+    }
+    try {
+      return await sharp(body.bytes, { limitInputPixels: MAX_INPUT_PIXELS }).png().toBuffer();
+    } catch (error) {
+      logger.warn(`BrawlTools ${label} image failed; using local image`, {
         error: redact(error instanceof Error ? error.message : String(error), apiKey),
       });
       return null;
@@ -394,31 +528,17 @@ export function createBrawlToolsClient(options: BrawlToolsClientOptions = {}): B
     const cached = readImageCache(cacheKey);
     if (cached !== null) return cached;
 
-    const response = await get(path, query, label);
-    if (response === null) return null;
-    const contentType = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase();
-    if (contentType !== 'image/png' && contentType !== 'image/jpeg') {
-      logger.warn(`BrawlTools ${label} returned an unexpected content type; using local image`, {
-        contentType: contentType ?? null,
-      });
-      return null;
-    }
+    const pending = inFlightImages.get(cacheKey);
+    if (pending !== undefined) return pending;
+    const task = fetchPng(path, query, label).then((image) => {
+      if (image !== null) writeImageCache(cacheKey, image);
+      return image;
+    });
+    inFlightImages.set(cacheKey, task);
     try {
-      const bytes = Buffer.from(await response.arrayBuffer());
-      if (bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES) {
-        logger.warn(`BrawlTools ${label} had an unusable size; using local image`, {
-          bytes: bytes.length,
-        });
-        return null;
-      }
-      const png = await sharp(bytes, { limitInputPixels: MAX_INPUT_PIXELS }).png().toBuffer();
-      writeImageCache(cacheKey, png);
-      return png;
-    } catch (error) {
-      logger.warn(`BrawlTools ${label} image failed; using local image`, {
-        error: redact(error instanceof Error ? error.message : String(error), apiKey),
-      });
-      return null;
+      return await task;
+    } finally {
+      if (inFlightImages.get(cacheKey) === task) inFlightImages.delete(cacheKey);
     }
   }
 

@@ -13,7 +13,60 @@ interface Call {
   readonly operation: 'select' | 'update' | 'delete';
   readonly filters: Filter[];
   readonly range: readonly [number, number] | null;
+  readonly or?: string;
+  readonly limit?: number;
+  readonly order: readonly (readonly [string, boolean])[];
   readonly patch?: Row;
+}
+
+function unquotePostgrestValue(value: string): string {
+  if (value.startsWith('"') && value.endsWith('"')) {
+    return value.slice(1, -1).replace(/\\(["\\])/g, '$1');
+  }
+  return value;
+}
+
+function splitConditions(value: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let quoted = false;
+  let start = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const char = value[index]!;
+    if (char === '"' && value[index - 1] !== '\\') quoted = !quoted;
+    if (quoted) continue;
+    if (char === '(') depth += 1;
+    else if (char === ')') depth -= 1;
+    else if (char === ',' && depth === 0) {
+      parts.push(value.slice(start, index));
+      start = index + 1;
+    }
+  }
+  parts.push(value.slice(start));
+  return parts;
+}
+
+/** Minimal evaluator for the lexicographic keyset filters used by the store. */
+function matchesKeysetFilter(row: Row, filter: string | null): boolean {
+  if (filter === null || !filter.startsWith('or(') || !filter.endsWith(')')) return true;
+  return splitConditions(filter.slice(3, -1)).some((branch) => {
+    const conditions =
+      branch.startsWith('and(') && branch.endsWith(')')
+        ? splitConditions(branch.slice(4, -1))
+        : [branch];
+    return conditions.every((condition) => {
+      const match = /^([a-z_]+)\.(eq|gt|lt)\.(.+)$/.exec(condition);
+      if (match === null || match[1] === undefined || match[2] === undefined || match[3] === undefined) {
+        return false;
+      }
+      const actual = row[match[1]];
+      if (actual === null || actual === undefined) return false;
+      const value = String(actual);
+      const expected = unquotePostgrestValue(match[3]);
+      if (match[2] === 'eq') return value === expected;
+      return match[2] === 'gt' ? value > expected : value < expected;
+    });
+  });
 }
 
 interface FakeClient {
@@ -59,8 +112,19 @@ function createClient(): FakeClient {
       operation: 'select' | 'update' | 'delete';
       filters: Filter[];
       range: readonly [number, number] | null;
+      or: string | null;
+      limit: number | null;
+      order: [string, boolean][];
       patch?: Row;
-    } = { table, operation: 'select', filters: [], range: null };
+    } = {
+      table,
+      operation: 'select',
+      filters: [],
+      range: null,
+      or: null,
+      limit: null,
+      order: [],
+    };
     const builder: any = {};
 
     async function execute(): Promise<{ data: Row[] | null; count: number; error: null }> {
@@ -69,6 +133,9 @@ function createClient(): FakeClient {
         operation: call.operation,
         filters: [...call.filters],
         range: call.range,
+        ...(call.or === null ? {} : { or: call.or }),
+        ...(call.limit === null ? {} : { limit: call.limit }),
+        order: [...call.order],
         ...(call.patch === undefined ? {} : { patch: { ...call.patch } }),
       });
       let rows: Row[] = [...(tables[table] ?? [])];
@@ -93,8 +160,21 @@ function createClient(): FakeClient {
       if (call.operation === 'delete') {
         return { data: null as Row[] | null, count: rows.length, error: null };
       }
+      if (call.order.length > 0) {
+        rows = [...rows].sort((left, right) => {
+          for (const [field, ascending] of call.order) {
+            const a = String(left[field] ?? '');
+            const b = String(right[field] ?? '');
+            if (a === b) continue;
+            return (a < b ? -1 : 1) * (ascending ? 1 : -1);
+          }
+          return 0;
+        });
+      }
+      rows = rows.filter((row) => matchesKeysetFilter(row, call.or));
       const count = rows.length;
       if (call.range !== null) rows = rows.slice(call.range[0], call.range[1] + 1);
+      if (call.limit !== null) rows = rows.slice(0, call.limit);
       return { data: rows, count, error: null };
     }
 
@@ -108,7 +188,14 @@ function createClient(): FakeClient {
       call.patch = patch;
       return builder;
     };
-    builder.limit = () => builder;
+    builder.limit = (count: number) => {
+      call.limit = count;
+      return builder;
+    };
+    builder.or = (filter: string) => {
+      call.or = filter;
+      return builder;
+    };
     builder.eq = (field: string, value: unknown) => {
       call.filters.push({ kind: 'eq', field, value });
       return builder;
@@ -121,7 +208,10 @@ function createClient(): FakeClient {
       call.filters.push({ kind: 'in', field, value });
       return builder;
     };
-    builder.order = () => builder;
+    builder.order = (field: string, options?: { ascending?: boolean }) => {
+      call.order.push([field, options?.ascending !== false]);
+      return builder;
+    };
     builder.range = (start: number, end: number) => {
       call.range = [start, end];
       return builder;
@@ -207,11 +297,13 @@ describe('paged persistent state reads', () => {
     expect(challenges).toHaveLength(1200);
     expect(challenges[0]?.details.targetIconId).toBe(28000016);
     expect(challenges[1199]?.details.targetIconId).toBe(28000016 + 1199);
-    expect(
-      state.client!.calls
-        .filter((call) => call.table === 'verification_challenges')
-        .map((call) => call.range),
-    ).toEqual([[0, 499], [500, 999], [1000, 1499]]);
+    const challengeCalls = state.client!.calls.filter(
+      (call) => call.table === 'verification_challenges',
+    );
+    expect(challengeCalls).toHaveLength(3);
+    expect(challengeCalls[0]?.or).toBeUndefined();
+    expect(challengeCalls.slice(1).every((call) => call.or?.includes('target_tag.gt.'))).toBe(true);
+    expect(challengeCalls.every((call) => call.limit === 500)).toBe(true);
     const detailCalls = state.client!.calls.filter(
       (call) => call.table === 'guild_interaction_sessions',
     );
@@ -254,16 +346,16 @@ describe('paged persistent state reads', () => {
 
     expect(sessions).toHaveLength(1200);
     expect(replays).toHaveLength(1200);
-    expect(
-      state.client!.calls
-        .filter((call) => call.table === 'guild_interaction_sessions')
-        .map((call) => call.range),
-    ).toEqual([[0, 499], [500, 999], [1000, 1499]]);
-    expect(
-      state.client!.calls
-        .filter((call) => call.table === 'guild_interaction_replays')
-        .map((call) => call.range),
-    ).toEqual([[0, 499], [500, 999], [1000, 1499]]);
+    const sessionCalls = state.client!.calls.filter(
+      (call) => call.table === 'guild_interaction_sessions',
+    );
+    expect(sessionCalls).toHaveLength(3);
+    expect(sessionCalls.slice(1).every((call) => call.or?.includes('nonce.gt.'))).toBe(true);
+    const replayCalls = state.client!.calls.filter(
+      (call) => call.table === 'guild_interaction_replays',
+    );
+    expect(replayCalls).toHaveLength(3);
+    expect(replayCalls.slice(1).every((call) => call.or?.includes('action_key.gt.'))).toBe(true);
   });
 
   it('expires an active challenge whose detail session is missing', async () => {
