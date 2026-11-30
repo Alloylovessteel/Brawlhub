@@ -209,6 +209,27 @@ describe('BrawlTools chart and club images', () => {
       expect((init.headers as Record<string, string>)['X-API-Key']).toBe('bt-secret');
     }
   });
+
+  it('adds a bounded chart date range without putting the key in the URL', async () => {
+    const fetchFn = vi.fn(async () => response(await pngBytes()));
+    const client = createBrawlToolsClient({
+      apiKey: 'bt-secret',
+      baseUrl: 'https://api.example.test',
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+
+    await client.fetchClubChart('#2GYVR08LL', 1, {
+      from: '23.11.2026',
+      to: '29.11.2026',
+    });
+
+    const [url, init] = fetchFn.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(
+      'https://api.example.test/clubs/%232GYVR08LL/chart?option=1&from=23.11.2026&to=29.11.2026',
+    );
+    expect(url).not.toContain('bt-secret');
+    expect((init.headers as Record<string, string>)['X-API-Key']).toBe('bt-secret');
+  });
 });
 
 function jsonResponse(body: unknown): Response {

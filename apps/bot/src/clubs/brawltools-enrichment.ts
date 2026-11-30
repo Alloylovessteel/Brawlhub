@@ -3,6 +3,7 @@ import {
   type BrawlToolsClient,
   type BrawlToolsClubHistoryPoint,
   type BrawlToolsClubLogEntry,
+  type BrawlToolsChartRange,
 } from '../brawltools/client.js';
 import { escapeMarkdown } from '../discord/format.js';
 import type { ClubLogPeriod, HistoryPeriod } from './types.js';
@@ -17,11 +18,18 @@ import type { ClubLogPeriod, HistoryPeriod } from './types.js';
  */
 
 const BRAWLTOOLS_CREDIT = 'BrawlTools context · stored official BrawlHub snapshots remain authoritative';
+/** BrawlTools chart option 1 is the club trophy chart. */
+const BRAWLTOOLS_CLUB_TROPHY_CHART_OPTION = 1;
 
 type ClubTools = Pick<
   BrawlToolsClient,
   'fetchClubHistory' | 'fetchClubLog' | 'fetchClubChart' | 'fetchClubImage'
 >;
+
+export interface ClubDigestWindow {
+  readonly windowStart: Date;
+  readonly windowEnd: Date;
+}
 
 export interface ClubEnrichmentOptions {
   /** Injected for isolated tests. */
@@ -150,10 +158,47 @@ export async function fetchBrawlToolsClubChart(
   tag: string,
   option: number,
   options: ClubEnrichmentOptions = {},
+  range?: BrawlToolsChartRange,
 ): Promise<Buffer | null> {
   try {
-    return await toolsFor(options).fetchClubChart(tag, option);
+    return await toolsFor(options).fetchClubChart(
+      tag,
+      option,
+      ...(range === undefined ? [] : [range]),
+    );
   } catch {
     return null;
   }
+}
+
+function brawlToolsDate(value: Date): string | null {
+  if (!(value instanceof Date) || !Number.isFinite(value.getTime())) return null;
+  const day = String(value.getUTCDate()).padStart(2, '0');
+  const month = String(value.getUTCMonth() + 1).padStart(2, '0');
+  const year = String(value.getUTCFullYear()).padStart(4, '0');
+  return `${day}.${month}.${year}`;
+}
+
+/**
+ * BrawlTools-generated PNG for a completed digest window.
+ *
+ * The public BrawlTools API exposes a bounded trophy chart rather than their
+ * Discord-only Club Logs Premium renderer, so scheduled digests use that PNG
+ * first and keep the local renderer as a fail-open fallback. Stored snapshots
+ * and the local JSON path continue to be collected unchanged.
+ */
+export async function fetchBrawlToolsClubDigestImage(
+  tag: string,
+  window: ClubDigestWindow,
+  options: ClubEnrichmentOptions = {},
+): Promise<Buffer | null> {
+  const from = brawlToolsDate(window.windowStart);
+  const to = brawlToolsDate(window.windowEnd);
+  if (from === null || to === null) return null;
+  return await fetchBrawlToolsClubChart(
+    tag,
+    BRAWLTOOLS_CLUB_TROPHY_CHART_OPTION,
+    options,
+    { from, to },
+  );
 }

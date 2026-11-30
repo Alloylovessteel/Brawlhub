@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   fetchBrawlToolsClubChart,
+  fetchBrawlToolsClubDigestImage,
   fetchBrawlToolsClubImage,
   loadClubHistoryContext,
   loadClubLogContext,
@@ -103,5 +104,28 @@ describe('club BrawlTools enrichment', () => {
     await expect(loadClubLogContext('#ABC', 'week', { tools: client })).resolves.toBeNull();
     await expect(fetchBrawlToolsClubChart('#ABC', 3, { tools: client })).resolves.toBeNull();
     await expect(fetchBrawlToolsClubImage('#ABC', 1, { tools: client })).resolves.toBeNull();
+    await expect(
+      fetchBrawlToolsClubDigestImage('#ABC', {
+        windowStart: new Date('2026-11-23T00:00:00.000Z'),
+        windowEnd: new Date('2026-11-29T23:59:59.999Z'),
+      }, { tools: client }),
+    ).resolves.toBeNull();
+  });
+
+  it('requests a bounded BrawlTools trophy chart for a scheduled digest window', async () => {
+    const client = tools({
+      fetchClubChart: vi.fn(async () => Buffer.from('bt-chart')),
+    });
+
+    const image = await fetchBrawlToolsClubDigestImage('#ABC', {
+      windowStart: new Date('2026-11-23T00:00:00.000Z'),
+      windowEnd: new Date('2026-11-29T23:59:59.999Z'),
+    }, { tools: client });
+
+    expect(image).toEqual(Buffer.from('bt-chart'));
+    expect(client.fetchClubChart).toHaveBeenCalledWith('#ABC', 1, {
+      from: '23.11.2026',
+      to: '29.11.2026',
+    });
   });
 });

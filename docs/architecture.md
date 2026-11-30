@@ -114,4 +114,4 @@ All sync-derived writes are upserts with conflict handling so repeated runs conv
 | Ranked roles and automation | Ranked-role commands (`/fn`), `/settings automation setup`, and full `/settings refresh-roles` refresh | Available |
 | Bot presentation | Static player icons, club badges and brawler portraits | Available (bot only) |
 
-Every capability keeps reads and writes inside the invoking Discord guild. Player and club statistics, rosters and battle logs come only from the official Brawl Stars API or stored official snapshots; BrawlAPI supplies static metadata and assets only.
+Every capability keeps reads and writes inside the invoking Discord guild. Player and club statistics, rosters and battle logs come only from the official Brawl Stars API or stored official snapshots; BrawlAPI supplies static metadata and assets only. As an explicit operator-approved exception, scheduled trophy digests prefer a BrawlTools-generated PNG and fall back to stored official snapshots; stored snapshot collection and all other club-log renderers remain official/local only.

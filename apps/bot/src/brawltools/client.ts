@@ -248,6 +248,13 @@ export interface BrawlToolsClubLogEntry {
   readonly joined: boolean | null;
 }
 
+export interface BrawlToolsChartRange {
+  /** `DD.MM.YY` or `DD.MM.YYYY`, as accepted by the BrawlTools chart API. */
+  readonly from?: string | null;
+  /** `DD.MM.YY` or `DD.MM.YYYY`, as accepted by the BrawlTools chart API. */
+  readonly to?: string | null;
+}
+
 export interface BrawlToolsClientOptions {
   /** Defaults to `BRAWLTOOLS_API_KEY`. Kept separate from BRAWL_STARS_API_KEY. */
   readonly apiKey?: string | null;
@@ -263,7 +270,7 @@ export interface BrawlToolsClient {
   fetchPlayerImage(tag: string, option: number, battle?: string | null): Promise<Buffer | null>;
   fetchPlayerChart(tag: string, option: number): Promise<Buffer | null>;
   fetchClubImage(tag: string, option: number): Promise<Buffer | null>;
-  fetchClubChart(tag: string, option: number): Promise<Buffer | null>;
+  fetchClubChart(tag: string, option: number, range?: BrawlToolsChartRange): Promise<Buffer | null>;
   fetchRankedHistory(tag: string, options?: { readonly season?: number; readonly limit?: number }): Promise<BrawlToolsRankedHistory | null>;
   fetchTrophySeasonHistory(tag: string, options?: { readonly season?: number; readonly limit?: number }): Promise<readonly BrawlToolsTrophySeason[] | null>;
   fetchPushStats(tag: string): Promise<readonly BrawlToolsPushEntry[] | null>;
@@ -433,10 +440,14 @@ export function createBrawlToolsClient(options: BrawlToolsClientOptions = {}): B
       return getPng(`/clubs/%23${normalized}/image`, { option }, 'club image');
     },
 
-    fetchClubChart(tag, option) {
+    fetchClubChart(tag, option, range = {}) {
       const normalized = validTag(tag);
       if (normalized === null || !Number.isInteger(option) || option <= 0) return Promise.resolve(null);
-      return getPng(`/clubs/%23${normalized}/chart`, { option }, 'club chart');
+      return getPng(
+        `/clubs/%23${normalized}/chart`,
+        { option, from: range.from ?? null, to: range.to ?? null },
+        'club chart',
+      );
     },
 
     async fetchRankedHistory(tag, requestOptions = {}) {
