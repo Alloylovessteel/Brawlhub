@@ -20,6 +20,12 @@ export interface ClubLogRow extends ClubLogConfig {
 
 export type ClubLogEventKind = 'membership' | 'role' | 'capacity';
 
+/** Stored capacity state carried by a capacity-change event. */
+export interface ClubLogCapacityState {
+  readonly memberCount: number;
+  readonly isFull: boolean;
+}
+
 export interface ClubLogEvent {
   readonly kind: ClubLogEventKind;
   readonly id: string;
@@ -28,6 +34,8 @@ export interface ClubLogEvent {
   readonly playerName: string | null;
   readonly description: string;
   readonly detectedAt: string;
+  /** Present only for capacity events, so renders show state instead of event counts. */
+  readonly capacity?: ClubLogCapacityState;
 }
 
 export interface ClubLogDelivery {
@@ -41,4 +49,6 @@ export interface ClubLogDelivery {
 export interface ClubLogGroup {
   readonly log: ClubLogConfig;
   readonly events: ClubLogEvent[];
+  /** Newest stored capacity state for the club, independent of displayed rows. */
+  readonly capacity?: ClubLogCapacityState | null;
 }

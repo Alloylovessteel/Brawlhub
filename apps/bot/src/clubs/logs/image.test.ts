@@ -4,6 +4,7 @@ import {
   buildClubLogDigestImage,
   buildClubLogEventImage,
   buildClubLogPageImage,
+  clubLogCapacityLabel,
 } from './image';
 import type { ClubLogView } from '../types';
 import type { ClubLogEvent } from './types';
@@ -172,6 +173,14 @@ describe('buildClubLogDigestImage', () => {
   });
 });
 
+describe('clubLogCapacityLabel', () => {
+  it('shows the stored full/open state instead of an event count', () => {
+    expect(clubLogCapacityLabel({ memberCount: 30, isFull: true })).toBe('30/30 full');
+    expect(clubLogCapacityLabel({ memberCount: 29, isFull: false })).toBe('29/30 open');
+    expect(clubLogCapacityLabel(null)).toBe('—');
+  });
+});
+
 describe('buildClubLogEventImage', () => {
   it('renders membership, role and capacity changes without trophy rows', async () => {
     const image = await buildClubLogEventImage({ name: 'Alpha Club', tag: 'ALPHA' }, [
@@ -181,7 +190,12 @@ describe('buildClubLogEventImage', () => {
         kind: 'role',
         description: '#PLAYER3 role changed Member → Senior',
       }),
-      event({ id: 'event-3', kind: 'capacity', description: 'Club open | members (28/30)' }),
+      event({
+        id: 'event-3',
+        kind: 'capacity',
+        description: 'Club open | members (28/30)',
+        capacity: { memberCount: 28, isFull: false },
+      }),
     ]);
 
     expect(image.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));

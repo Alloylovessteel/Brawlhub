@@ -93,6 +93,7 @@ function group(period: ClubLogPeriod = 'today'): ClubLogGroup {
         detectedAt: '2026-11-20T12:00:00.000Z',
       },
     ],
+    capacity: null,
   };
 }
 
@@ -243,6 +244,7 @@ describe('runClubLogsPost', () => {
     expect(mocks.image.buildClubLogEventImage).toHaveBeenCalledWith(
       { name: 'Alpha', tag: 'ALPHA' },
       group().events,
+      null,
     );
     expect(mocks.post).toHaveBeenCalledOnce();
     const [route, request] = mocks.post.mock.calls[0] as [string, Record<string, unknown>];

@@ -1,8 +1,9 @@
 import sharp from 'sharp';
 import { cleanTag } from '../../discord/format';
+import { CLUB_CAPACITY } from '../../reports/types';
 import type { ClubLogView } from '../types';
 import { CLUB_LOG_PERIOD_LABELS } from './page-view';
-import type { ClubLogEvent } from './types';
+import type { ClubLogCapacityState, ClubLogEvent } from './types';
 
 /**
  * Render stored club-log data as PNG bytes. Every visible value comes from the
@@ -98,6 +99,25 @@ function stat(x: number, label: string, value: string, accent: string): string {
   return `<rect x="${x}" y="146" width="262" height="78" rx="18" fill="#ffffff" fill-opacity="0.055" stroke="#ffffff" stroke-opacity="0.09"/>
     <text x="${x + 20}" y="174" font-size="13" font-weight="700" letter-spacing="1.6" fill="${accent}">${escapeXml(label.toUpperCase())}</text>
     <text x="${x + 20}" y="205" font-size="21" font-weight="700" fill="#f7f6ff">${clean(value, 24)}</text>`;
+}
+
+/** Render the stored capacity state, not the number of capacity transitions. */
+export function clubLogCapacityLabel(capacity: ClubLogCapacityState | null | undefined): string {
+  if (capacity === null || capacity === undefined) return '—';
+  const count = Math.max(0, Math.trunc(capacity.memberCount));
+  if (capacity.isFull || count >= CLUB_CAPACITY) {
+    return `${CLUB_CAPACITY}/${CLUB_CAPACITY} full`;
+  }
+  return `${count}/${CLUB_CAPACITY} open`;
+}
+
+function latestEventCapacity(events: readonly ClubLogEvent[]): ClubLogCapacityState | null {
+  let latest: ClubLogEvent | null = null;
+  for (const event of events) {
+    if (event.kind !== 'capacity' || event.capacity === undefined) continue;
+    if (latest === null || event.detectedAt > latest.detectedAt) latest = event;
+  }
+  return latest?.capacity ?? null;
 }
 
 function rowMarkup(row: ClubLogView['rows'][number], y: number): string {
@@ -259,6 +279,7 @@ export async function buildClubLogDigestImage(
 export async function buildClubLogEventImage(
   club: { readonly name: string; readonly tag: string },
   events: readonly ClubLogEvent[],
+  storedCapacity?: ClubLogCapacityState | null,
 ): Promise<Buffer> {
   const changes = events.slice(0, MAX_EVENTS);
   const eventsTop = 308;
@@ -273,7 +294,14 @@ export async function buildClubLogEventImage(
 
   const membershipCount = changes.filter((event) => event.kind === 'membership').length;
   const roleCount = changes.filter((event) => event.kind === 'role').length;
-  const capacityCount = changes.filter((event) => event.kind === 'capacity').length;
+  const capacity =
+    storedCapacity === undefined ? latestEventCapacity(events) : storedCapacity;
+  const capacityColor =
+    capacity === null
+      ? '#b0a5d3'
+      : clubLogCapacityLabel(capacity).endsWith(' full')
+        ? '#ffd08a'
+        : '#7de2a0';
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${height}" viewBox="0 0 ${WIDTH} ${height}">
   ${frame(height)}
@@ -282,7 +310,7 @@ export async function buildClubLogEventImage(
   ${stat(60, 'Changes', String(changes.length), '#8f82ff')}
   ${stat(338, 'Membership', String(membershipCount), '#46d6ff')}
   ${stat(616, 'Role updates', String(roleCount), '#ffd166')}
-  ${stat(894, 'Capacity', String(capacityCount), '#7de2a0')}
+  ${stat(894, 'Capacity', clubLogCapacityLabel(capacity), capacityColor)}
   <rect x="42" y="250" width="1116" height="${height - 300}" rx="30" fill="url(#panel)" stroke="#ffffff" stroke-opacity="0.12"/>
   <text x="60" y="${eventsTop - 18}" font-size="15" font-weight="700" letter-spacing="1.7" fill="#aaa5d6">RECENT STORED CHANGES</text>
   <text x="1116" y="${eventsTop - 18}" text-anchor="end" font-size="13" fill="#8e88bd">${changes.length} SHOWN</text>

@@ -108,7 +108,7 @@ export async function runClubLogsPost(): Promise<void> {
   for (const guildId of guildIds) {
     try {
       const groups = await loadUndeliveredClubLogEvents(guildId);
-      await mapWithConcurrency(groups, POST_CONCURRENCY, async ({ log, events }) => {
+      await mapWithConcurrency(groups, POST_CONCURRENCY, async ({ log, events, capacity }) => {
         if (events.length === 0) return;
         try {
           // Changes post once under the legacy `today` key so old event-ledger
@@ -117,6 +117,7 @@ export async function runClubLogsPost(): Promise<void> {
           const image = await buildClubLogEventImage(
             { name: log.clubName, tag: log.clubTag },
             events,
+            capacity,
           );
           const name = filename(log.clubTag, 'changes');
           await rest.post(Routes.channelMessages(log.channelId), {

@@ -454,6 +454,15 @@ describe('loadUndeliveredClubLogEvents', () => {
       'capacity',
       'capacity',
     ]);
+    expect(groups[0]?.capacity).toEqual({ memberCount: 29, isFull: false });
+    expect(
+      groups[0]?.events
+        .filter((event) => event.kind === 'capacity')
+        .map((event) => event.capacity),
+    ).toEqual([
+      { memberCount: 29, isFull: false },
+      { memberCount: 30, isFull: true },
+    ]);
     expect(callsFor('guild_club_log_deliveries', 'select')).toHaveLength(0);
     const rpcCalls = fake.rpcCalls.filter((call) => call.name === 'club_log_delivered_keys');
     expect(rpcCalls).toHaveLength(3);

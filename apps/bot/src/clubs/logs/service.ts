@@ -4,9 +4,11 @@ import { recordAdminAudit, AdminServiceError } from '../../admin/service';
 import type { AdminActor } from '../../admin/types';
 import { asNumber, asString, record, relationRecord, requireOk } from '../service';
 import { cleanTag } from '../../discord/format';
+import { CLUB_CAPACITY } from '../../reports/types';
 import { isClubLogPeriod } from './page-view';
 import type { ClubLogPeriod } from '../types';
 import type {
+  ClubLogCapacityState,
   ClubLogConfig,
   ClubLogDelivery,
   ClubLogEvent,
@@ -16,6 +18,7 @@ import type {
 } from './types';
 
 export type {
+  ClubLogCapacityState,
   ClubLogConfig,
   ClubLogDelivery,
   ClubLogEvent,
@@ -29,7 +32,6 @@ const MAX_LOGS_PER_GUILD = 25;
 const MAX_EVENTS_PER_LOG = 20;
 /** Page size below PostgREST's max_rows (1000) for undelivered event scans. */
 const EVENT_SCAN_PAGE_SIZE = 500;
-const CLUB_CAPACITY = 30;
 const EVENT_KINDS: readonly ClubLogEventKind[] = ['membership', 'role', 'capacity'];
 /**
  * Pending digests are claimed with an invisible sentinel in the same ledger row.
@@ -625,6 +627,7 @@ function parseCapacityEvent(value: unknown, log: ClubLogRow): ClubLogEvent | nul
       ? `Club full | members (${count}/${CLUB_CAPACITY})`
       : `Club open | members (${count}/${CLUB_CAPACITY})`,
     detectedAt: at,
+    capacity: { memberCount: count, isFull },
   };
 }
 
@@ -689,7 +692,7 @@ async function loadEventsForLog(
   db: DatabaseClient,
   period: ClubLogPeriod,
   onlyUndelivered = true,
-): Promise<ClubLogEvent[]> {
+): Promise<{ events: ClubLogEvent[]; capacity: ClubLogCapacityState | null }> {
   const fetchDelivered: DeliveredKeyFetcher = onlyUndelivered
     ? (candidateKeys) => readDeliveredKeys(guildId, log.id, period, candidateKeys, db)
     : async () => new Set<string>();
@@ -741,6 +744,15 @@ async function loadEventsForLog(
     ),
   ]);
 
+  const capacityEvents: ClubLogEvent[] = [];
+  for (const item of capacity) {
+    const event = parseCapacityEvent(item, log);
+    if (event !== null) capacityEvents.push(event);
+  }
+  // `capacity` is already newest-first, and this state must survive even when
+  // newer membership/role rows push the capacity event out of the display slice.
+  const currentCapacity = capacityEvents.find((event) => event.capacity !== undefined)?.capacity ?? null;
+
   const events: ClubLogEvent[] = [];
   for (const item of membership) {
     const event = parseMembershipEvent(item, log);
@@ -750,14 +762,14 @@ async function loadEventsForLog(
     const event = parseRoleEvent(item, log);
     if (event !== null) events.push(event);
   }
-  for (const item of capacity) {
-    const event = parseCapacityEvent(item, log);
-    if (event !== null) events.push(event);
-  }
+  events.push(...capacityEvents);
 
-  return events
-    .sort((left, right) => right.detectedAt.localeCompare(left.detectedAt) || left.id.localeCompare(right.id))
-    .slice(0, MAX_EVENTS_PER_LOG);
+  return {
+    events: events
+      .sort((left, right) => right.detectedAt.localeCompare(left.detectedAt) || left.id.localeCompare(right.id))
+      .slice(0, MAX_EVENTS_PER_LOG),
+    capacity: currentCapacity,
+  };
 }
 
 /**
@@ -776,10 +788,10 @@ export async function loadUndeliveredClubLogEvents(
   const logs = await loadClubLogRows(parsedGuildId, { db });
   const groups: ClubLogGroup[] = [];
   for (const fullLog of logs) {
-    const events = await loadEventsForLog(parsedGuildId, fullLog, db, 'today');
+    const { events, capacity } = await loadEventsForLog(parsedGuildId, fullLog, db, 'today');
     if (events.length === 0) continue;
     const { createdAt: _createdAt, ...log } = fullLog;
-    groups.push({ log, events });
+    groups.push({ log, events, capacity });
   }
   return groups;
 }
@@ -798,10 +810,10 @@ export async function loadRecentClubLogEvents(
   const logs = await loadClubLogRows(parsedGuildId, { db });
   const log = logs.find((candidate) => candidate.id === logId);
   if (log === undefined) return [];
-  const events = await loadEventsForLog(parsedGuildId, log, db, 'today', false);
+  const { events, capacity } = await loadEventsForLog(parsedGuildId, log, db, 'today', false);
   if (events.length === 0) return [];
   const { createdAt: _createdAt, ...config } = log;
-  return [{ log: config, events }];
+  return [{ log: config, events, capacity }];
 }
 
 /** Record delivered event IDs so a retry never re-posts the same change. */
