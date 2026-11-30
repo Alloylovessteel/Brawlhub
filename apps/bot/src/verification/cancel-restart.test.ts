@@ -24,9 +24,9 @@ vi.mock('../state/index.js', () => ({
 }));
 
 vi.mock('@brawlhub/database', () => ({
-  createTrustedClient: () => {
-    throw new Error('cancel must use the persisted challenge lookup');
-  },
+  createTrustedClient: () => ({
+    rpc: async () => ({ data: true, error: null }),
+  }),
 }));
 
 vi.mock('./icons.js', () => ({

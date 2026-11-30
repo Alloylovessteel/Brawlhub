@@ -15,6 +15,7 @@ const fake = vi.hoisted(() => ({
   state: {
     calls: [] as RpcCall[],
     errors: {} as Record<string, { message: string } | undefined>,
+    results: {} as Record<string, unknown | undefined>,
   },
 }));
 
@@ -22,7 +23,10 @@ vi.mock('@brawlhub/database', () => ({
   createTrustedClient: () => ({
     rpc: (name: string, args: Record<string, unknown>) => {
       fake.state.calls.push({ name, args });
-      return Promise.resolve({ data: { ok: true }, error: fake.state.errors[name] ?? null });
+      return Promise.resolve({
+        data: fake.state.results[name] ?? { ok: true },
+        error: fake.state.errors[name] ?? null,
+      });
     },
   }),
 }));
@@ -40,6 +44,7 @@ function user(): User {
 beforeEach(() => {
   fake.state.calls = [];
   fake.state.errors = {};
+  fake.state.results = {};
 });
 
 describe('provisionIdentity', () => {
@@ -92,6 +97,14 @@ describe('provisionIdentity', () => {
     fake.state.errors['refresh_discord_role_grants'] = { message: 'grants down' };
     await expect(provisionIdentity({ user: user(), grants: [] })).rejects.toThrow(
       'Unable to refresh Discord role grants: grants down',
+    );
+  });
+
+  it('surfaces a rate-limited grant adoption without treating it as success', async () => {
+    fake.state.results['refresh_discord_role_grants'] = { ok: false, code: 'rate_limited' };
+
+    await expect(provisionIdentity({ user: user(), grants: [] })).rejects.toThrow(
+      'Unable to refresh Discord role grants: rate_limited',
     );
   });
 });

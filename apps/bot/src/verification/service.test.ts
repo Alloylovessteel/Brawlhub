@@ -10,6 +10,7 @@ import {
   revokeVerification,
   setMainVerification,
 } from './service';
+import { clearVerificationOperationLocksForTests } from './operation-lock';
 
 type Response = { readonly data: unknown; readonly error: unknown };
 interface TableResponse {
@@ -327,6 +328,33 @@ describe('setMainVerification', () => {
 
     expect(result).toEqual({ kind: 'not-found' });
     expect(db.updates).toEqual([]);
+  });
+});
+
+describe('linkPlayerManually operation lock', () => {
+  it('reports a busy lease without touching verification state', async () => {
+    clearVerificationOperationLocksForTests();
+    const db = fakeDb({});
+    db.rpcResult = { data: false, error: null };
+
+    const result = await linkPlayerManually(
+      {
+        actorProfileId: 'staff-profile',
+        actorDiscordUserId: '222222222222222222',
+        discordUserId: '983248496884875286',
+        tagInput: '#YQPQ0Q2CL',
+        reason: 'concurrent attempt',
+      },
+      { db: db.client },
+    );
+
+    expect(result).toEqual({
+      kind: 'db-error',
+      message: expect.stringContaining('Another verification is already running'),
+    });
+    expect(db.updates).toEqual([]);
+    expect(db.rpcs.map((call) => call.name)).toEqual(['acquire_bot_operation_lease']);
+    clearVerificationOperationLocksForTests();
   });
 });
 

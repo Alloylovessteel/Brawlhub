@@ -702,6 +702,58 @@ describe('verified members outside tracked clubs', () => {
     expect(result.rolesAdded).toBe(1);
   });
 
+  it('rechecks bot permissions before assigning a managed role', async () => {
+    const fake = createFakeDb();
+    fake.tables.guild_auto_role_configs = [
+      {
+        guild_id: GUILD_ID,
+        role_kind: 'verify',
+        tier_key: 'verified',
+        discord_role_id: MANAGED_ROLE,
+        enabled: true,
+        priority: 1,
+      },
+    ];
+    fake.tables.guild_role_assignments = [];
+    fake.tables.profiles = [{ id: 'profile-1', discord_user_id: PRESENT_USER }];
+    fake.tables.players = [{ id: 'player-1', trophies: 10000 }];
+    (listActiveVerifiedLinksForDiscordUsers as any).mockResolvedValue([
+      {
+        verificationId: 'v-1',
+        playerId: 'player-1',
+        discordUserId: PRESENT_USER,
+        discordUsername: 'Doom',
+        tag: 'PYQLQCLU0',
+        name: 'Doom!',
+        isMain: true,
+        method: 'api_snapshot',
+        verifiedAt: '2026-11-29T00:00:00.000Z',
+      },
+    ]);
+
+    const member = unverifiedMember(PRESENT_USER);
+    const guild = {
+      id: GUILD_ID,
+      members: {
+        me: { permissions: { has: vi.fn(() => false) }, roles: { highest: { position: 10 } } },
+        fetch: vi.fn(async (userId?: string) =>
+          userId === undefined ? new Map([[PRESENT_USER, member]]) : member,
+        ),
+      },
+      roles: {
+        cache: new Map([[MANAGED_ROLE, { position: 5 }]]),
+        fetch: vi.fn(async () => undefined),
+      },
+    } as unknown as Guild;
+    (member as { guild?: Guild }).guild = guild;
+
+    const result = await reconcileGuildRoles(guild, GUILD_ID, { db: fake.db as any });
+
+    expect(member.roles.add).not.toHaveBeenCalled();
+    expect(result.rolesAdded).toBe(0);
+    expect(result.errorCount).toBe(1);
+  });
+
   it('keyset-pages the active assignment ledger past the REST row cap', async () => {
     const fake = createFakeDb();
     fake.tables.guild_role_assignments = Array.from({ length: 1200 }, (_, index) => ({

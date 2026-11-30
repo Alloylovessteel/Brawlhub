@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   pickIcon: vi.fn(),
   handlers: {} as Record<string, (payload: unknown) => QueryResponse>,
   insertedVerifications: [] as Array<Record<string, unknown>>,
+  leases: new Map<string, string>(),
 }));
 
 vi.mock('@brawlhub/database', () => {
@@ -89,6 +90,22 @@ vi.mock('@brawlhub/database', () => {
   return {
     createTrustedClient: () => ({
       from: (table: string) => new FakeQuery(table),
+      rpc: async (name: string, args: Record<string, unknown>) => {
+        if (name === 'acquire_bot_operation_lease') {
+          const scope = String(args['p_scope']);
+          const owner = String(args['p_owner_id']);
+          if (mocks.leases.has(scope)) return { data: false, error: null };
+          mocks.leases.set(scope, owner);
+          return { data: true, error: null };
+        }
+        if (name === 'release_bot_operation_lease') {
+          const scope = String(args['p_scope']);
+          const owner = String(args['p_owner_id']);
+          if (mocks.leases.get(scope) === owner) mocks.leases.delete(scope);
+          return { data: true, error: null };
+        }
+        return { data: null, error: null };
+      },
     }),
   };
 });
@@ -146,6 +163,7 @@ function setDefaultHandlers(): void {
 beforeEach(() => {
   clearVerificationChallengesForTests();
   vi.clearAllMocks();
+  mocks.leases.clear();
   mocks.insertedVerifications = [];
   setDefaultHandlers();
   mocks.getPlayer.mockResolvedValue({

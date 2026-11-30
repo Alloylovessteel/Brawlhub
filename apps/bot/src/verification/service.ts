@@ -16,6 +16,12 @@ import {
   type VerificationChallengeRecord,
 } from '../state/index.js';
 import { pickRandomVerificationIconAsync } from './icons.js';
+import {
+  clearVerificationOperationLocksForTests,
+  verificationTagScope,
+  verificationUserScope,
+  withVerificationOperationLock,
+} from './operation-lock.js';
 import type {
   CancelVerificationResult,
   CheckVerificationResult,
@@ -34,31 +40,13 @@ const CHALLENGE_TTL_MS = 30 * 60 * 1000;
  * hydrated lazily and updated on every read so restarts reuse live challenges.
  */
 const challenges = new Map<string, VerificationChallenge>();
-const verificationLocks = new Map<string, Promise<void>>();
 let mirrorHydrationStarted = false;
+
+const OPERATION_BUSY_MESSAGE =
+  'Another verification is already running for this account or player. Please try again shortly.';
 
 function nowMs(): number {
   return Date.now();
-}
-
-function verificationLockKey(guildId: string, discordUserId: string): string {
-  return JSON.stringify([guildId, discordUserId]);
-}
-
-/** Serialize start/cancel per member so duplicate clicks cannot race the DB. */
-async function withVerificationLock<T>(key: string, task: () => Promise<T>): Promise<T> {
-  const previous = verificationLocks.get(key) ?? Promise.resolve();
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => { release = resolve; });
-  const next = previous.then(() => gate);
-  verificationLocks.set(key, next);
-  await previous;
-  try {
-    return await task();
-  } finally {
-    release();
-    if (verificationLocks.get(key) === next) verificationLocks.delete(key);
-  }
 }
 
 function invalidTagMessage(): string {
@@ -585,7 +573,33 @@ export async function linkPlayerManually(
     readonly tagInput: string;
     readonly reason?: string | null;
   },
-  deps?: { readonly api?: BrawlStarsClient },
+  deps?: { readonly api?: BrawlStarsClient; readonly db?: SupabaseClient },
+): Promise<ManualLinkResult> {
+  const discordUserId = input.discordUserId.trim();
+  if (!/^\d{17,20}$/.test(discordUserId)) return { kind: 'invalid-user' };
+  const parsed = brawlTagSchema.safeParse(input.tagInput);
+  if (!parsed.success) return { kind: 'invalid-tag' };
+
+  const locked = await withVerificationOperationLock(
+    [verificationUserScope(discordUserId), verificationTagScope(parsed.data)],
+    () => linkPlayerManuallyUnlocked(input, deps),
+    { db: deps?.db },
+  );
+  if (locked.kind === 'busy') {
+    return { kind: 'db-error', message: OPERATION_BUSY_MESSAGE };
+  }
+  return locked.value;
+}
+
+async function linkPlayerManuallyUnlocked(
+  input: {
+    readonly actorProfileId: string;
+    readonly actorDiscordUserId: string;
+    readonly discordUserId: string;
+    readonly tagInput: string;
+    readonly reason?: string | null;
+  },
+  deps?: { readonly api?: BrawlStarsClient; readonly db?: SupabaseClient },
 ): Promise<ManualLinkResult> {
   const discordUserId = input.discordUserId.trim();
   if (!/^\d{17,20}$/.test(discordUserId)) return { kind: 'invalid-user' };
@@ -593,8 +607,8 @@ export async function linkPlayerManually(
   if (!parsed.success) return { kind: 'invalid-tag' };
   const tag = parsed.data;
 
-  const db = createTrustedClient();
-  const profileId = await ensureBotProfileForDiscordUser(discordUserId);
+  const db = deps?.db ?? createTrustedClient();
+  const profileId = await ensureBotProfileForDiscordUser(discordUserId, undefined, db);
   const links = await readActiveLinks(profileId, db);
   if (links.some((link) => link.tag === tag)) return { kind: 'already-linked-self' };
 
@@ -818,11 +832,11 @@ export async function deleteUserDataForDiscordUser(
 export async function ensureBotProfileForDiscordUser(
   discordUserId: string,
   discordUsername?: string | null,
+  db: SupabaseClient = createTrustedClient(),
 ): Promise<string> {
-  const existing = await resolveProfileId(discordUserId);
+  const existing = await resolveProfileId(discordUserId, db);
   if (existing !== null) return existing;
 
-  const db = createTrustedClient();
   const admin = (db as unknown as { auth?: { admin?: { createUser: (args: unknown) => Promise<any> } } }).auth?.admin;
   if (!admin || typeof admin.createUser !== 'function') {
     throw new Error('Supabase admin API unavailable');
@@ -845,7 +859,7 @@ export async function ensureBotProfileForDiscordUser(
   let userId: string | null = asString(created?.data?.user?.id);
   if (userId === null) {
     // If the shadow auth user already exists or another attempt won the race, reuse any resolved profile.
-    const raced = await resolveProfileId(discordUserId);
+    const raced = await resolveProfileId(discordUserId, db);
     if (raced !== null) return raced;
 
     const message = asString(created?.error?.message) ?? 'Failed to create auth user';
@@ -859,7 +873,7 @@ export async function ensureBotProfileForDiscordUser(
   );
   if (profileError) {
     if (isUniqueViolation(profileError)) {
-      const raced = await resolveProfileId(discordUserId);
+      const raced = await resolveProfileId(discordUserId, db);
       if (raced !== null) return raced;
     }
     requireOk(profileError, 'Provision profile');
@@ -871,7 +885,7 @@ export async function ensureBotProfileForDiscordUser(
   );
   if (discordError) {
     if (isUniqueViolation(discordError)) {
-      const raced = await resolveProfileId(discordUserId);
+      const raced = await resolveProfileId(discordUserId, db);
       if (raced !== null) return raced;
     }
     requireOk(discordError, 'Provision discord user');
@@ -1088,17 +1102,22 @@ export async function startVerification(
     readonly discordUsername?: string | null;
     readonly guildId?: string | null;
   },
-  deps?: { readonly api?: BrawlStarsClient },
+  deps?: { readonly api?: BrawlStarsClient; readonly db?: SupabaseClient },
 ): Promise<StartVerificationResult> {
   const parsed = brawlTagSchema.safeParse(input.tagInput);
   if (!parsed.success) {
     return { ok: false, code: 'invalid-tag', message: invalidTagMessage() };
   }
   const guildId = normalizeGuildId(input.guildId);
-  return withVerificationLock(
-    verificationLockKey(guildId, input.discordUserId),
+  const locked = await withVerificationOperationLock(
+    [verificationUserScope(input.discordUserId), verificationTagScope(parsed.data)],
     () => startVerificationUnlocked(input, deps, parsed.data, guildId),
+    { db: deps?.db },
   );
+  if (locked.kind === 'busy') {
+    return { ok: false, code: 'api-unavailable', message: OPERATION_BUSY_MESSAGE };
+  }
+  return locked.value;
 }
 
 async function startVerificationUnlocked(
@@ -1108,7 +1127,7 @@ async function startVerificationUnlocked(
     readonly discordUsername?: string | null;
     readonly guildId?: string | null;
   },
-  deps: { readonly api?: BrawlStarsClient } | undefined,
+  deps: { readonly api?: BrawlStarsClient; readonly db?: SupabaseClient } | undefined,
   normalizedTag: string,
   guildId: string,
 ): Promise<StartVerificationResult> {
@@ -1267,18 +1286,28 @@ async function findActiveVerificationForPlayer(playerDbId: string): Promise<{ pr
 
 export async function checkVerification(
   input: { readonly discordUserId: string; readonly guildId?: string | null },
-  deps?: { readonly api?: BrawlStarsClient },
+  deps?: { readonly api?: BrawlStarsClient; readonly db?: SupabaseClient },
 ): Promise<CheckVerificationResult> {
   const guildId = normalizeGuildId(input.guildId);
-  return withVerificationLock(
-    verificationLockKey(guildId, input.discordUserId),
+  const preliminary = await findActiveChallenge(guildId, input.discordUserId);
+  const scopes = [verificationUserScope(input.discordUserId)];
+  if (preliminary.kind === 'active') {
+    scopes.push(verificationTagScope(preliminary.challenge.playerTag));
+  }
+  const locked = await withVerificationOperationLock(
+    scopes,
     () => checkVerificationUnlocked(input, deps, guildId),
+    { db: deps?.db },
   );
+  if (locked.kind === 'busy') {
+    return { ok: false, code: 'api-unavailable', message: OPERATION_BUSY_MESSAGE };
+  }
+  return locked.value;
 }
 
 async function checkVerificationUnlocked(
   input: { readonly discordUserId: string; readonly guildId?: string | null },
-  deps: { readonly api?: BrawlStarsClient } | undefined,
+  deps: { readonly api?: BrawlStarsClient; readonly db?: SupabaseClient } | undefined,
   guildId: string,
 ): Promise<CheckVerificationResult> {
   const lookup = await findActiveChallenge(guildId, input.discordUserId);
@@ -1452,12 +1481,20 @@ async function checkVerificationUnlocked(
   };
 }
 
-export async function cancelVerification(input: {
-  readonly discordUserId: string;
-  readonly guildId?: string | null;
-}): Promise<CancelVerificationResult> {
+export async function cancelVerification(
+  input: {
+    readonly discordUserId: string;
+    readonly guildId?: string | null;
+  },
+  deps: { readonly db?: SupabaseClient } = {},
+): Promise<CancelVerificationResult> {
   const guildId = normalizeGuildId(input.guildId);
-  return withVerificationLock(verificationLockKey(guildId, input.discordUserId), async () => {
+  const preliminary = await findActiveChallenge(guildId, input.discordUserId);
+  const scopes = [verificationUserScope(input.discordUserId)];
+  if (preliminary.kind === 'active') {
+    scopes.push(verificationTagScope(preliminary.challenge.playerTag));
+  }
+  const locked = await withVerificationOperationLock(scopes, async () => {
     // Supabase is authoritative: the synchronous mirror may not be hydrated
     // yet after a restart, or a different bot process may own the challenge.
     const lookup = await findActiveChallenge(guildId, input.discordUserId);
@@ -1473,7 +1510,11 @@ export async function cancelVerification(input: {
     }
     challenges.delete(mirrorKey(guildId, input.discordUserId));
     return { ok: true, hadChallenge: true };
-  });
+  }, { db: deps.db });
+  if (locked.kind === 'busy') {
+    return { ok: false, message: OPERATION_BUSY_MESSAGE };
+  }
+  return locked.value;
 }
 
 export function getVerificationChallenge(input: {
@@ -1497,7 +1538,7 @@ export async function findVerificationChallenge(input: {
 
 export function clearVerificationChallengesForTests(): void {
   challenges.clear();
-  verificationLocks.clear();
+  clearVerificationOperationLocksForTests();
   clearStateCachesForTests();
   mirrorHydrationStarted = true;
 }

@@ -3,7 +3,15 @@ import { hasPermission, type Permission, type Role } from '@brawlhub/shared';
 import type { User } from '@supabase/supabase-js';
 import { redirect } from 'next/navigation';
 import { createServerSupabaseClient } from '@/lib/supabase';
-import type { RoleGrant } from './roles';
+import {
+  getAdminRoleIds,
+  getDiscordRoleMap,
+  getGuildId,
+  getOwnerRoleIds,
+} from './config';
+import { fetchDiscordGuilds, findVerifiedGuild } from './discord';
+import { refreshDiscordGrants } from './provision';
+import { deriveRoleGrants, type ClubRef, type RoleGrant } from './roles';
 
 interface ProfileRow {
   id: string;
@@ -16,6 +24,7 @@ interface RoleRow {
   scope: 'global' | 'club';
   club_id: string | null;
   role: Role;
+  source: string;
 }
 
 export interface AppSession {
@@ -28,12 +37,91 @@ export interface AppSession {
 
 const ROLE_RANK: Record<Role, number> = { owner: 3, admin: 2, staff: 1, member: 0 };
 
+function grantKey(grant: { scope: string; clubId: string | null; role: string }): string {
+  return `${grant.scope}:${grant.clubId ?? ''}:${grant.role}`;
+}
+
+function sameGrantSet(
+  left: readonly { scope: string; clubId: string | null; role: string }[],
+  right: readonly { scope: string; clubId: string | null; role: string }[],
+): boolean {
+  if (left.length !== right.length) return false;
+  const leftKeys = left.map(grantKey).sort();
+  const rightKeys = right.map(grantKey).sort();
+  return leftKeys.every((key, index) => key === rightKeys[index]);
+}
+
+/**
+ * Re-derive Discord-sourced grants from current guild membership. Manual grants
+ * are never touched here; a Discord outage or missing token leaves the stored
+ * grants in place rather than locking a user out.
+ */
+async function recheckDiscordGrants(input: {
+  readonly db: ReturnType<typeof createTrustedClient>;
+  readonly userId: string;
+  readonly discordUserId: string;
+  readonly providerToken: string | null | undefined;
+  readonly rows: readonly RoleRow[];
+}): Promise<RoleRow[]> {
+  const guildId = getGuildId();
+  if (
+    guildId === undefined ||
+    typeof input.providerToken !== 'string' ||
+    input.providerToken.length === 0
+  ) {
+    return [...input.rows];
+  }
+
+  try {
+    const [guilds, clubsResult] = await Promise.all([
+      fetchDiscordGuilds(input.providerToken),
+      input.db.from('clubs').select('id, tag').is('archived_at', null),
+    ]);
+    if (clubsResult.error !== null && clubsResult.error !== undefined) return [...input.rows];
+
+    const guild = findVerifiedGuild(guilds, guildId);
+    const clubs = (clubsResult.data ?? []) as ClubRef[];
+    const derived = guild === undefined
+      ? []
+      : deriveRoleGrants({
+          discordUserId: input.discordUserId,
+          guild,
+          roleMap: getDiscordRoleMap(),
+          ownerRoleIds: getOwnerRoleIds(),
+          adminRoleIds: getAdminRoleIds(),
+          clubs,
+        });
+
+    const current = input.rows
+      .filter((row) => row.source === 'discord')
+      .map((row) => ({ scope: row.scope, clubId: row.club_id, role: row.role }));
+    if (sameGrantSet(current, derived)) return [...input.rows];
+
+    const refreshed = await refreshDiscordGrants({ userId: input.userId, grants: derived });
+    if (!refreshed.applied) return [...input.rows];
+
+    return [
+      ...input.rows.filter((row) => row.source !== 'discord'),
+      ...derived.map((grant) => ({
+        scope: grant.scope,
+        club_id: grant.clubId,
+        role: grant.role,
+        source: 'discord',
+      })),
+    ];
+  } catch {
+    return [...input.rows];
+  }
+}
+
 /** Loads the authenticated user and their database-backed BrawlHub grants. */
 export async function getAppSession(): Promise<AppSession | null> {
   const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const [{ data: authResult }, { data: sessionResult }] = await Promise.all([
+    supabase.auth.getUser(),
+    supabase.auth.getSession(),
+  ]);
+  const user = authResult.user;
 
   if (user === null) return null;
 
@@ -44,11 +132,20 @@ export async function getAppSession(): Promise<AppSession | null> {
       .select('id, discord_user_id, username, avatar_url')
       .eq('id', user.id)
       .maybeSingle(),
-    db.from('user_roles').select('scope, club_id, role').eq('user_id', user.id),
+    db.from('user_roles').select('scope, club_id, role, source').eq('user_id', user.id),
   ]);
 
   const profile = (profileResult.data ?? null) as ProfileRow | null;
-  const rows = (rolesResult.data ?? []) as RoleRow[];
+  const storedRows = (rolesResult.data ?? []) as RoleRow[];
+  const rows = profile === null
+    ? storedRows
+    : await recheckDiscordGrants({
+        db,
+        userId: user.id,
+        discordUserId: profile.discord_user_id,
+        providerToken: sessionResult.session?.provider_token,
+        rows: storedRows,
+      });
 
   let globalRole: Role | null = null;
   const clubRoles = new Map<string, Role>();

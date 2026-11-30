@@ -9,6 +9,7 @@ import { notifySyncResult } from './operator-notifier.js';
 import { recoverInterruptedSyncs, type SyncResult } from '@brawlhub/sync';
 import { runManagedSync } from './sync/guard.js';
 import { registerDiscordAuthorizationEvents } from './discord/events.js';
+import { registerDiscordGrantRecheck } from './discord/grant-recheck.js';
 import { getGatewayIntents } from './discord/intents.js';
 import { markDiscordDisconnected, markDiscordReady } from './status/runtime.js';
 import {
@@ -407,6 +408,7 @@ const client = new Client({
 });
 
 registerDiscordAuthorizationEvents(client, config.guildId);
+registerDiscordGrantRecheck(client, config.guildId);
 // Uses the existing GuildMembers intent; the handler is best-effort and never
 // blocks the Gateway dispatcher.
 registerGuildMemberAddUnverifiedRole(client);

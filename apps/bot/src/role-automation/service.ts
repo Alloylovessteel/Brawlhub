@@ -622,11 +622,39 @@ async function fetchMember(guild: Guild, discordUserId: string): Promise<GuildMe
   return lookup.status === 'found' ? lookup.member : null;
 }
 
+const MANAGE_ROLES_BIT = 1n << 5n;
+
+/**
+ * Re-read the bot's own permissions and hierarchy immediately before a role
+ * mutation. If Discord does not expose the bot member (for example in a test
+ * double), fall back to the existing behavior and let Discord reject the write.
+ */
+function assertRoleMutationAllowed(member: GuildMember, changes: LedgerRoleChanges): void {
+  const targetRoleIds = [...new Set([...changes.removeRoleIds, ...changes.addRoleIds])];
+  if (targetRoleIds.length === 0) return;
+
+  const bot = member.guild?.members?.me;
+  if (bot === undefined || bot === null) return;
+  if (!bot.permissions.has(MANAGE_ROLES_BIT)) {
+    throw new Error('Bot lacks Manage Roles permission');
+  }
+
+  const highestPosition = bot.roles.highest.position;
+  for (const roleId of targetRoleIds) {
+    const role = member.guild?.roles?.cache?.get(roleId);
+    if (role !== undefined && role.position >= highestPosition) {
+      throw new Error(`Managed role ${roleId} is not below the bot's highest role`);
+    }
+  }
+}
+
 async function mutateRolePlan(
   member: GuildMember,
   changes: LedgerRoleChanges,
   counts: MutableCounts,
 ): Promise<{ readonly added: string[]; readonly removed: string[] }> {
+  assertRoleMutationAllowed(member, changes);
+
   const added: string[] = [];
   const removed: string[] = [];
 
