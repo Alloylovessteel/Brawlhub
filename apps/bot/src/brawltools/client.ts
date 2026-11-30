@@ -310,6 +310,16 @@ export interface BrawlToolsClient {
   cdnGameModeUrl(idOrHash: number | string): string | null;
 }
 
+/**
+ * True when a BrawlTools key is available. Premium JSON endpoints are skipped
+ * when this is false so a keyless bot never burns request budget or logs 403s.
+ */
+export function hasBrawlToolsApiKey(options: { readonly apiKey?: string | null } = {}): boolean {
+  if (options.apiKey === null) return false;
+  const configured = options.apiKey ?? readEnv('BRAWLTOOLS_API_KEY');
+  return configured !== undefined;
+}
+
 export function createBrawlToolsClient(options: BrawlToolsClientOptions = {}): BrawlToolsClient {
   const apiKey = options.apiKey === null ? undefined : (options.apiKey ?? readEnv('BRAWLTOOLS_API_KEY'));
   const baseUrl = (options.baseUrl ?? readEnv('BRAWLTOOLS_BASE_URL') ?? DEFAULT_BASE_URL).replace(

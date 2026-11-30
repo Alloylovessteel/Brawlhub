@@ -62,6 +62,7 @@ Only `NEXT_PUBLIC_*` is exposed to browsers. Keep every other value server-side.
 
 BrawlHub always loads players, clubs, verification and reports from the official Brawl Stars API or stored official snapshots first. BrawlTools is only layered on top:
 
+- `/me profile` opens the BrawlTools-style Start, Brawlers, Activity, History, Season and Accounts pages. Trophies, battles and club history come from stored official sync data; ranked/trophy-season history is queried only when a BrawlTools key is configured and is credited only when values were actually used. The navigation is bound to the invoking Discord user and guild, and every click rechecks verification. DMs keep a component-free reply.
 - `/me image` posts an in-message dropdown so the invoking user can switch presets without retyping the command; the menu is bound to that Discord user and rechecks verification on every click. DMs keep the existing component-free reply.
 - `/me image` presets try BrawlTools first: profile → Classic Player, brawler → Detailed Brawler, rank → Brawler Ranks, trophies → Brawler Trophy, highest → Highest Trophy, season → Season Progress, history/last_matches → Last Matches, win_rate → Current Win Rate, match_card → Match Card.
 - `/me chart` and club chart/image styles try BrawlTools first, then fall back to locally rendered stored-data charts.

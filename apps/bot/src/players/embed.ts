@@ -40,6 +40,12 @@ import type {
   PlayerMembershipRecord,
   PlayerProfileView,
 } from './types';
+import type {
+  BrawlToolsRankedHistory,
+  BrawlToolsRankedSeason,
+  BrawlToolsTrophySeason,
+} from '../brawltools/client.js';
+import type { MeBrawlToolsView } from './brawltools-enrichment.js';
 
 const EMBED_COLOR = EMBED_COLORS.player;
 
@@ -54,6 +60,7 @@ type PlayerEmbedConfig = Pick<
   | 'playerProfileUrlTemplate'
   | 'clubProfileUrlTemplate'
   | 'seasonStartIso'
+  | 'seasonEndIso'
 >;
 
 const PERIOD_LABELS: Readonly<Record<HistoryPeriod, string>> = {
@@ -1171,4 +1178,352 @@ export function buildMeMoreEmbed(
   });
   applyThumbnail(embed, iconUrl);
   return fitEmbedToDiscordLimits(embed);
+}
+
+function seasonWindowLabel(config: PlayerEmbedConfig): string {
+  const start =
+    config.seasonStartIso === undefined ? null : formatAbsoluteTime(config.seasonStartIso);
+  const end = config.seasonEndIso === undefined ? null : formatAbsoluteTime(config.seasonEndIso);
+  if (start !== null && end !== null) return `${start} → ${end}`;
+  return start ?? end ?? 'not configured';
+}
+
+function battleWinRateLines(battles: readonly PlayerBattleRecord[]): readonly string[] {
+  const byMode = new Map<string, { wins: number; losses: number; draws: number }>();
+  for (const battle of battles) {
+    if (battle.mode === null) continue;
+    const counts = byMode.get(battle.mode) ?? { wins: 0, losses: 0, draws: 0 };
+    const result = battle.result?.toLowerCase() ?? null;
+    if (result === 'victory') counts.wins += 1;
+    else if (result === 'defeat') counts.losses += 1;
+    else if (result === 'draw' || result === 'tie') counts.draws += 1;
+    byMode.set(battle.mode, counts);
+  }
+  return [...byMode.entries()]
+    .sort((left, right) => {
+      const leftDecided = left[1].wins + left[1].losses;
+      const rightDecided = right[1].wins + right[1].losses;
+      return rightDecided - leftDecided || left[0].localeCompare(right[0]);
+    })
+    .slice(0, 5)
+    .map(([mode, counts]) => {
+      const decided = counts.wins + counts.losses;
+      const rate = decided === 0 ? null : Math.round((counts.wins / decided) * 100);
+      return `${codeLabel(mode)} — ${rate === null ? 'no decisive results' : `${rate}% (${counts.wins}/${decided})`}`;
+    });
+}
+
+function rankedStateLabel(
+  state: { readonly rank: number | null; readonly points: number | null } | null | undefined,
+): string {
+  if (state === null || state === undefined) return '—';
+  const rank = formatInteger(state.rank);
+  const points = formatInteger(state.points);
+  const parts = [rank === null ? null : `#${rank}`, points === null ? null : `${points} pts`].filter(
+    (part): part is string => part !== null,
+  );
+  return parts.length === 0 ? '—' : parts.join(' • ');
+}
+
+function rankedHistoryLines(history: BrawlToolsRankedHistory | null): readonly string[] {
+  return (history?.seasons ?? []).slice(0, 3).map((season: BrawlToolsRankedSeason) =>
+    `S${season.season}: ${rankedStateLabel(season.start)} → ${rankedStateLabel(season.end)} • best ${rankedStateLabel(season.highest)}`,
+  );
+}
+
+function trophySeasonLines(seasons: readonly BrawlToolsTrophySeason[] | null): readonly string[] {
+  return (seasons ?? []).slice(0, 3).map((season) => {
+    const start = formatInteger(season.trophyStart) ?? '—';
+    const end = formatInteger(season.trophyEnd) ?? '—';
+    const push = season.push === null ? 'push —' : formatDelta(season.push);
+    return `S${season.trophySeason}: ${start} → ${end} • ${push}`;
+  });
+}
+
+/** Player Activity page, modelled on BrawlTools' `/me` activity tab. */
+export function buildMeActivityEmbed(
+  history: PlayerHistoryView,
+  battles: PlayerBattleHistoryView,
+  config: PlayerEmbedConfig,
+  iconUrl: string | null = null,
+): EmbedBuilder {
+  const emoji = profileEmojis(config);
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLOR)
+    .setTitle(truncate(`${playerName(history, config)} — Player Activity`, 256))
+    .setDescription(
+      truncate(
+        mdParagraphs(
+          mdBold('Stored official battle and snapshot activity'),
+          mdKeyValue('Period', PERIOD_LABELS[battles.period]),
+        ),
+        2048,
+      ),
+    );
+
+  const change = history.change?.trophies;
+  embed.addFields({
+    name: `${emoji.trophies} Trophy Change`,
+    value:
+      change === null || change === undefined
+        ? 'At least two stored snapshots are required.'
+        : formatDelta(change),
+    inline: true,
+  });
+  embed.addFields({
+    name: `${emoji.wins} Results`,
+    value: `${battles.wins} wins • ${battles.losses} losses • ${battles.draws} draws`,
+    inline: true,
+  });
+  embed.addFields({
+    name: 'Stored Trophy Results',
+    value: battles.trophyChange === null ? 'Not stored for this window.' : formatDelta(battles.trophyChange),
+    inline: true,
+  });
+
+  const winRates = battleWinRateLines(battles.battles);
+  if (winRates.length > 0) {
+    embed.addFields({
+      name: 'Win Rate by Mode',
+      value: truncate(mdList(winRates), 1024),
+    });
+  }
+  if (battles.topModes.length > 0) {
+    embed.addFields({
+      name: 'Most Recorded Modes',
+      value: truncate(
+        mdList(battles.topModes.map((entry) => `${codeLabel(entry.mode)} — ${entry.count}`)),
+        1024,
+      ),
+    });
+  }
+  if (battles.battles.length > 0) {
+    embed.addFields({
+      name: 'Recent Battles',
+      value: truncate(
+        mdList(
+          battles.battles.slice(0, 3).map((battle) => {
+            const parts = [
+              battle.mode === null ? null : codeLabel(battle.mode),
+              battle.brawlerName === null ? null : codeLabel(battle.brawlerName),
+              battleResultLabel(battle.result),
+              formatAbsoluteTime(battle.battleTime) ?? battle.battleTime,
+            ].filter((part): part is string => part !== null);
+            return parts.join(' • ');
+          }),
+        ),
+        1024,
+      ),
+    });
+  }
+
+  embed.setFooter({
+    text: truncate(
+      `Stored official sync data • ${battles.battles.length} battle${battles.battles.length === 1 ? '' : 's'} in this window`,
+      2048,
+    ),
+  });
+  applyThumbnail(embed, iconUrl);
+  return fitEmbedToDiscordLimits(embed);
+}
+
+const BT_HISTORY_NOTE =
+  'Icon, name, brawler unlock, power, Star Power, Gadget and Gear history are not stored by local sync.';
+
+/** Player History page, modelled on BrawlTools' `/me` history filters. */
+export function buildMeHistoryEmbed(
+  history: PlayerHistoryView,
+  clubs: PlayerClubsView,
+  enrichment: MeBrawlToolsView,
+  config: PlayerEmbedConfig,
+  iconUrl: string | null = null,
+): EmbedBuilder {
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLOR)
+    .setTitle(truncate(`${playerName(history, config)} — Player History`, 256))
+    .setDescription(
+      truncate(
+        mdParagraphs(
+          mdBold('Stored official history'),
+          mdKeyValue('Season window', seasonWindowLabel(config)),
+        ),
+        2048,
+      ),
+    );
+
+  embed.addFields({
+    name: 'Trophy Snapshots',
+    value: truncate(
+      mdParagraphs(
+        `${history.points.length} stored point${history.points.length === 1 ? '' : 's'} in ${PERIOD_LABELS[history.period].toLowerCase()}`,
+        mdKeyValue(
+          'Range',
+          `${formatAbsoluteTime(history.firstSnapshotAt) ?? 'none'} → ${formatAbsoluteTime(history.latestSnapshotAt) ?? 'none'}`,
+        ),
+      ),
+      1024,
+    ),
+    inline: true,
+  });
+  embed.addFields({
+    name: 'Club History',
+    value: truncate(
+      `${clubs.currentClub === null ? 'No current club stored' : `${clubs.currentClub.name} (${codeTag(clubs.currentClub.tag)})`}\n${clubs.memberships.length} memberships • ${clubs.events.length} transitions`,
+      1024,
+    ),
+    inline: true,
+  });
+
+  const seasonPush = history.progression?.season;
+  embed.addFields({
+    name: 'Previous Season Push',
+    value:
+      seasonPush === null || seasonPush === undefined
+        ? 'No stored snapshot at the season boundary.'
+        : formatDelta(seasonPush),
+    inline: true,
+  });
+
+  const ranked = rankedHistoryLines(enrichment.ranked);
+  embed.addFields({
+    name: 'Ranked League History',
+    value: truncate(
+      ranked.length > 0 ? mdList(ranked) : 'No BrawlTools ranked history available.',
+      1024,
+    ),
+  });
+  const seasons = trophySeasonLines(enrichment.seasons);
+  embed.addFields({
+    name: 'Trophy Seasons',
+    value: truncate(
+      seasons.length > 0 ? mdList(seasons) : 'No BrawlTools trophy season history available.',
+      1024,
+    ),
+  });
+  embed.addFields({ name: 'Not Stored Locally', value: BT_HISTORY_NOTE });
+
+  embed.setFooter({
+    text: enrichment.credited
+      ? 'Stored official history + BrawlTools ranked/season history • BrawlTools credited'
+      : 'Stored official history only • BrawlTools history requires a configured key',
+  });
+  applyThumbnail(embed, iconUrl);
+  return fitEmbedToDiscordLimits(embed);
+}
+
+/** Season End page, modelled on BrawlTools' `/me` season tab. */
+export function buildMeSeasonEmbed(
+  history: PlayerHistoryView,
+  enrichment: MeBrawlToolsView,
+  config: PlayerEmbedConfig,
+  iconUrl: string | null = null,
+): EmbedBuilder {
+  const emoji = profileEmojis(config);
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLOR)
+    .setTitle(truncate(`${playerName(history, config)} — Season End`, 256))
+    .setDescription(
+      truncate(mdParagraphs(mdBold('Trophy season progress'), `Window: ${seasonWindowLabel(config)}`), 2048),
+    );
+
+  const trophies = formatInteger(history.currentTrophies);
+  embed.addFields({
+    name: `${emoji.trophies} Current Trophies`,
+    value: trophies ?? 'Not stored',
+    inline: true,
+  });
+  const seasonPush = history.progression?.season;
+  embed.addFields({
+    name: 'Stored Season Push',
+    value:
+      seasonPush === null || seasonPush === undefined
+        ? 'No stored snapshot at the season boundary.'
+        : formatDelta(seasonPush),
+    inline: true,
+  });
+  embed.addFields({
+    name: 'Highest Recorded',
+    value: formatInteger(history.highestRecordedTrophies) ?? 'Not stored',
+    inline: true,
+  });
+
+  const rankedCurrent = formatRankedLine(history.player.rankedRankName, history.player.rankedElo);
+  if (rankedCurrent !== null) {
+    embed.addFields({ name: `${emoji.ranked} Ranked`, value: truncate(rankedCurrent, 1024) });
+  }
+  const rankedBest = formatRankedLine(
+    history.player.highestSeasonRankedRankName,
+    history.player.highestSeasonRankedElo,
+  );
+  if (rankedBest !== null) {
+    embed.addFields({ name: 'Best This Season', value: truncate(rankedBest, 1024), inline: true });
+  }
+
+  const seasons = trophySeasonLines(enrichment.seasons);
+  embed.addFields({
+    name: 'BrawlTools Trophy Seasons',
+    value: truncate(
+      seasons.length > 0 ? mdList(seasons) : 'No BrawlTools trophy season history available.',
+      1024,
+    ),
+  });
+  const ranked = rankedHistoryLines(enrichment.ranked);
+  embed.addFields({
+    name: 'BrawlTools Ranked Seasons',
+    value: truncate(
+      ranked.length > 0 ? mdList(ranked) : 'No BrawlTools ranked history available.',
+      1024,
+    ),
+  });
+
+  embed.setFooter({
+    text: enrichment.credited
+      ? 'Stored official snapshots + BrawlTools season history • BrawlTools credited'
+      : 'Stored official snapshots only • BrawlTools history requires a configured key',
+  });
+  applyThumbnail(embed, iconUrl);
+  return fitEmbedToDiscordLimits(embed);
+}
+
+interface MeAccountLike {
+  readonly tag: string;
+  readonly name: string | null;
+  readonly isMain: boolean;
+  readonly method: string | null | undefined;
+  readonly verifiedAt: string | null;
+}
+
+/** Accounts page for BrawlTools-style account switching instructions. */
+export function buildMeAccountsEmbed(
+  accounts: readonly MeAccountLike[],
+  activeTag: string,
+  config: PlayerEmbedConfig,
+): EmbedBuilder {
+  const lines = accounts.map((account, index) => {
+    const label = account.tag === activeTag ? mdBold('ACTIVE') : account.isMain ? mdBold('MAIN') : 'Alt';
+    const name = account.name ?? 'Unknown player';
+    const when = account.verifiedAt === null ? '' : ` • linked ${formatAbsoluteTime(account.verifiedAt) ?? account.verifiedAt}`;
+    const method = account.method === 'manual_staff' ? ' • staff-linked' : '';
+    return `${index + 1}. ${label} — ${name} (${codeTag(account.tag)})${when}${method}`;
+  });
+  return new EmbedBuilder()
+    .setColor(EMBED_COLOR)
+    .setTitle('Choose Account')
+    .setDescription(
+      truncate(
+        mdParagraphs(
+          lines.length > 0
+            ? mdList(lines)
+            : 'You have no linked accounts. Use `/verify tag tag:YOURTAG` to link one.',
+          `Switch the active account with ${mdCode('/account set-main tag:PLAYERTAG')}.`,
+        ),
+        4096,
+      ),
+    )
+    .setFooter({
+      text: truncate(
+        `${accounts.length} linked account${accounts.length === 1 ? '' : 's'} • use ${mdCode('/account set-main')} to switch`,
+        2048,
+      ),
+    });
 }

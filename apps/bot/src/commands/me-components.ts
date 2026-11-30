@@ -16,6 +16,8 @@ import {
   parsePaginationCustomIdWithState,
 } from '../discord/pagination';
 import { resolveBrawlerPortraitUrl, resolvePlayerIconUrl } from '../metadata/assets.js';
+import { loadMeBrawlToolsView } from '../players/brawltools-enrichment.js';
+import { listLinkedAccounts } from '../verification/index.js';
 import { buildMeImageReply } from './me-image.js';
 import { ME_IMAGE_MODE_CHOICES, type MeImageMode } from './me-image-modes.js';
 import {
@@ -35,8 +37,12 @@ import {
   takePersistentSession,
 } from '../state/index.js';
 import {
+  buildMeAccountsEmbed,
+  buildMeActivityEmbed,
   buildMeBrawlersEmbed,
+  buildMeHistoryEmbed,
   buildMeMoreEmbed,
+  buildMeSeasonEmbed,
   buildMeSummaryEmbed,
 } from '../players/embed';
 import {
@@ -54,17 +60,35 @@ const SESSION_TTL_MS = 10 * 60 * 1000;
 /** Discord can deliver the same button press twice; ignore an identical replay. */
 const REPLAY_WINDOW_MS = 5 * 1000;
 
-export const ME_SECTIONS = ['summary', 'brawlers', 'more'] as const;
-export type MeSection = (typeof ME_SECTIONS)[number];
+/** Canonical BrawlTools-style pages shown as navigation buttons. */
+export const ME_SECTIONS = [
+  'start',
+  'brawlers',
+  'activity',
+  'history',
+  'season',
+  'accounts',
+] as const;
+/** Older custom IDs remain valid until their short-lived session expires. */
+export type MeSection = (typeof ME_SECTIONS)[number] | 'summary' | 'more';
 
 export const ME_SECTION_LABELS: Readonly<Record<MeSection, string>> = {
-  summary: 'Summary',
+  start: 'Start',
   brawlers: 'Brawlers',
+  activity: 'Activity',
+  history: 'History',
+  season: 'Season',
+  accounts: 'Accounts',
+  summary: 'Start',
   more: 'More',
 };
 
 export function isMeSection(value: string): value is MeSection {
-  return (ME_SECTIONS as readonly string[]).includes(value);
+  return Object.prototype.hasOwnProperty.call(ME_SECTION_LABELS, value);
+}
+
+export function normalizeMeSection(value: MeSection): MeSection {
+  return value === 'summary' ? 'start' : value;
 }
 
 export interface MeSession {
@@ -277,15 +301,22 @@ function parseSectionCustomId(customId: string): { section: MeSection; nonce: st
   return { section, nonce };
 }
 
-function sectionRow(nonce: string, active: MeSection): ActionRowBuilder<ButtonBuilder> {
-  return new ActionRowBuilder<ButtonBuilder>().addComponents(
-    ME_SECTIONS.map((section) =>
-      new ButtonBuilder()
-        .setCustomId(`me:section:${section}:${nonce}`)
-        .setLabel(ME_SECTION_LABELS[section])
-        .setStyle(section === active ? ButtonStyle.Primary : ButtonStyle.Secondary),
-    ),
+function sectionRows(
+  nonce: string,
+  active: MeSection,
+): ActionRowBuilder<ButtonBuilder>[] {
+  const activeSection = normalizeMeSection(active);
+  const buttons = ME_SECTIONS.map((section) =>
+    new ButtonBuilder()
+      .setCustomId(`me:section:${section}:${nonce}`)
+      .setLabel(ME_SECTION_LABELS[section])
+      .setStyle(section === activeSection ? ButtonStyle.Primary : ButtonStyle.Secondary),
   );
+  const rows: ActionRowBuilder<ButtonBuilder>[] = [];
+  for (let index = 0; index < buttons.length; index += 3) {
+    rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(buttons.slice(index, index + 3)));
+  }
+  return rows;
 }
 
 export interface MePayload {
@@ -304,8 +335,20 @@ export async function buildMeResponse(
 ): Promise<MeBuildResult> {
   const config = getBotConfig();
   const guildId = session.guildId;
+  const section = normalizeMeSection(session.section);
 
-  if (session.section === 'summary') {
+  if (section === 'accounts') {
+    const accounts = (await listLinkedAccounts(session.userId)) ?? [];
+    return {
+      kind: 'ok',
+      payload: {
+        embeds: [buildMeAccountsEmbed(accounts, session.tag, config)],
+        components: sectionRows(nonce, section),
+      },
+    };
+  }
+
+  if (section === 'start') {
     const result = await loadPlayerProfile({ tag: session.tag, guildId });
     if (result.kind !== 'ok') return { kind: 'lookup-failure', failure: result };
     const iconUrl = await resolvePlayerIconUrl(result.value.player.iconId);
@@ -313,18 +356,18 @@ export async function buildMeResponse(
       kind: 'ok',
       payload: {
         embeds: [buildMeSummaryEmbed(result.value, config, iconUrl)],
-        components: [sectionRow(nonce, 'summary')],
+        components: sectionRows(nonce, section),
       },
     };
   }
 
-  if (session.section === 'brawlers') {
+  if (section === 'brawlers') {
     const result = await loadPlayerBrawlers({ tag: session.tag, guildId });
     if (result.kind !== 'ok') return { kind: 'lookup-failure', failure: result };
     const page = paginate(result.value.brawlers, session.page, PAGE_SIZE);
     const portraitUrl = await resolveBrawlerPortraitUrl(page.items[0]?.name ?? null);
     const pagination = buildPaginationRowWithState('me', page.page, page.pageCount, nonce);
-    const components = [sectionRow(nonce, 'brawlers')];
+    const components = sectionRows(nonce, section);
     if (pagination !== null) components.push(pagination);
     return {
       kind: 'ok',
@@ -349,17 +392,54 @@ export async function buildMeResponse(
   }
 
   const iconUrl = await resolvePlayerIconUrl(history.value.player.iconId);
+  if (session.section === 'more') {
+    return {
+      kind: 'ok',
+      payload: {
+        embeds: [
+          buildMeMoreEmbed(
+            { history: history.value, battles: battles.value, clubs: clubs.value },
+            config,
+            iconUrl,
+          ),
+        ],
+        components: sectionRows(nonce, section),
+      },
+    };
+  }
+
+  if (section === 'activity') {
+    return {
+      kind: 'ok',
+      payload: {
+        embeds: [buildMeActivityEmbed(history.value, battles.value, config, iconUrl)],
+        components: sectionRows(nonce, section),
+      },
+    };
+  }
+
+  if (section === 'history' || section === 'season') {
+    const enrichment = await loadMeBrawlToolsView(session.tag);
+    return {
+      kind: 'ok',
+      payload: {
+        embeds: [
+          section === 'history'
+            ? buildMeHistoryEmbed(history.value, clubs.value, enrichment, config, iconUrl)
+            : buildMeSeasonEmbed(history.value, enrichment, config, iconUrl),
+        ],
+        components: sectionRows(nonce, section),
+      },
+    };
+  }
+
   return {
     kind: 'ok',
     payload: {
       embeds: [
-        buildMeMoreEmbed(
-          { history: history.value, battles: battles.value, clubs: clubs.value },
-          config,
-          iconUrl,
-        ),
+        buildMeActivityEmbed(history.value, battles.value, config, iconUrl),
       ],
-      components: [sectionRow(nonce, 'more')],
+      components: sectionRows(nonce, section),
     },
   };
 }
@@ -378,6 +458,19 @@ async function respondWithSession(
   interaction: CommandComponentInteraction,
   session: MeSession,
 ): Promise<void> {
+  // A click must not outlive verification. Re-run the same verified-account
+  // check used by the slash command before loading any section or enrichment.
+  const verified = await resolveVerifiedTagForUser(interaction.user.id);
+  if (verified.kind !== 'ok') {
+    await interaction.editReply({
+      content: meTagErrorMessage(verified, 'profile'),
+      embeds: [],
+      components: [],
+      allowedMentions: { parse: [] },
+    });
+    return;
+  }
+
   const nonce = createMeSession(session);
   const built = await buildMeResponse(session, nonce);
   if (built.kind === 'lookup-failure') {

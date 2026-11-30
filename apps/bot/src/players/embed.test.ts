@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { paginate } from '../discord/pagination';
 import {
   buildBrawlerDetailEmbed,
+  buildMeActivityEmbed,
+  buildMeHistoryEmbed,
   buildMeMoreEmbed,
+  buildMeSeasonEmbed,
   buildPlayerBattlesPageEmbed,
   buildPlayerBrawlersPageEmbed,
   buildPlayerClubsPageEmbed,
@@ -298,6 +301,84 @@ describe('player embeds', () => {
     const embed = buildMeMoreEmbed(view, config, iconUrl).toJSON();
 
     expect(embed.thumbnail?.url).toBe(iconUrl);
+  });
+
+  it('renders BrawlTools-style activity from stored battles', () => {
+    const history = {
+      player: identity(),
+      period: '30d',
+      points: [{ capturedAt: '2026-11-01T00:00:00.000Z', trophies: 100 }],
+      change: { trophies: 25 },
+      progression: { today: 5, week: 10, season: 20 },
+    } as never;
+    const battles = {
+      player: identity(),
+      period: '30d',
+      battles: [
+        { mode: 'Gem Grab', result: 'victory', brawlerName: 'Shelly', battleTime: '2026-11-02T00:00:00.000Z' },
+        { mode: 'Gem Grab', result: 'defeat', brawlerName: 'Shelly', battleTime: '2026-11-01T00:00:00.000Z' },
+      ],
+      wins: 1,
+      losses: 1,
+      draws: 0,
+      trophyChange: 8,
+      topModes: [{ mode: 'Gem Grab', count: 2 }],
+    } as never;
+
+    const embed = buildMeActivityEmbed(history, battles, config).toJSON();
+    const text = JSON.stringify(embed);
+
+    expect(embed.title).toContain('— Player Activity');
+    expect(text).toContain('50% (1/2)');
+    expect(text).toContain('Stored official sync data');
+    expect(text).not.toContain('BrawlTools credited');
+  });
+
+  it('credits BrawlTools only when ranked or season history was used', () => {
+    const history = {
+      player: identity(),
+      period: '30d',
+      points: [],
+      change: null,
+      progression: { today: null, week: null, season: 10 },
+    } as never;
+    const clubs = {
+      player: identity(),
+      currentClub: null,
+      memberships: [],
+      events: [],
+    } as never;
+    const enriched = {
+      ranked: {
+        season: null,
+        entries: 1,
+        items: [],
+        seasons: [{
+          season: 42,
+          entries: 1,
+          firstTimestamp: 1,
+          lastTimestamp: 2,
+          start: { rank: 10, points: 100 },
+          end: { rank: 5, points: 200 },
+          highest: { rank: 3, points: 250 },
+        }],
+      },
+      seasons: [{ trophySeason: 42, timestamp: 1, trophyStart: 100, trophyEnd: 150, push: 50 }],
+      credited: true,
+    } as never;
+    const empty = { ranked: null, seasons: null, credited: false } as never;
+
+    const credited = JSON.stringify(
+      buildMeHistoryEmbed(history, clubs, enriched, config).toJSON(),
+    );
+    const stored = JSON.stringify(
+      buildMeSeasonEmbed(history, empty, config).toJSON(),
+    );
+
+    expect(credited).toContain('S42');
+    expect(credited).toContain('BrawlTools credited');
+    expect(stored).toContain('Stored official snapshots only');
+    expect(stored).not.toContain('BrawlTools credited');
   });
 
   it('omits missing profile fields instead of showing placeholders', () => {

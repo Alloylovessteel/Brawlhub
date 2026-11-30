@@ -15,6 +15,10 @@ const mocks = vi.hoisted(() => ({
   },
   verification: {
     findVerifiedPlayerForDiscordUser: vi.fn(),
+    listLinkedAccounts: vi.fn(),
+  },
+  brawltools: {
+    loadMeBrawlToolsView: vi.fn(),
   },
   image: {
     buildMeImageReply: vi.fn(),
@@ -37,8 +41,13 @@ vi.mock('../players/embed', async () => {
     buildMeSummaryEmbed: vi.fn(() => new EmbedBuilder().setTitle('Summary')),
     buildMeBrawlersEmbed: vi.fn(() => new EmbedBuilder().setTitle('Brawlers')),
     buildMeMoreEmbed: vi.fn(() => new EmbedBuilder().setTitle('More')),
+    buildMeActivityEmbed: vi.fn(() => new EmbedBuilder().setTitle('Activity')),
+    buildMeHistoryEmbed: vi.fn(() => new EmbedBuilder().setTitle('History')),
+    buildMeSeasonEmbed: vi.fn(() => new EmbedBuilder().setTitle('Season')),
+    buildMeAccountsEmbed: vi.fn(() => new EmbedBuilder().setTitle('Accounts')),
   };
 });
+vi.mock('../players/brawltools-enrichment.js', () => mocks.brawltools);
 
 import { handleMeComponent } from './me-components.js';
 import { handleMe } from './player.js';
@@ -116,6 +125,11 @@ function nonceFrom(payload: ReplyPayload): string {
   return (id as string).split(':').at(-1) as string;
 }
 
+function embedTitle(payload: ReplyPayload): string | undefined {
+  const embed = payload.embeds?.[0] as { toJSON?: () => { title?: string } } | undefined;
+  return embed?.toJSON?.().title;
+}
+
 const okProfile = () => ({
   kind: 'ok',
   value: { player: { iconId: 28000003 } },
@@ -135,6 +149,14 @@ beforeEach(() => {
   mocks.resolvePlayerIconUrl.mockReset().mockResolvedValue(null);
   mocks.resolveBrawlerPortraitUrl.mockReset().mockResolvedValue(null);
   mocks.verification.findVerifiedPlayerForDiscordUser.mockReset().mockResolvedValue({ tag: '2C0Y' });
+  mocks.verification.listLinkedAccounts.mockReset().mockResolvedValue([
+    { tag: '2C0Y', name: 'Alpha', isMain: true, method: 'api_snapshot', verifiedAt: null },
+  ]);
+  mocks.brawltools.loadMeBrawlToolsView.mockReset().mockResolvedValue({
+    ranked: null,
+    seasons: null,
+    credited: false,
+  });
   mocks.service.loadPlayerProfile.mockResolvedValue(okProfile());
   mocks.service.loadPlayerBrawlers.mockResolvedValue(okBrawlers());
   mocks.service.loadPlayerHistory.mockResolvedValue(okStored());
@@ -376,6 +398,92 @@ describe('interactive /me', () => {
     await handleMeComponent(click);
 
     expect(mocks.image.buildMeImageReply).not.toHaveBeenCalled();
+    expect(editPayload(click).content).toContain('do not have a verified Brawl Stars player');
+  });
+
+  it('offers the BrawlTools-style page navigation', async () => {
+    const command = chatInteraction();
+    await handleMe(command);
+
+    const nonce = nonceFrom(editPayload(command));
+    expect(customIds(editPayload(command)).filter((id) => id.startsWith('me:section:'))).toEqual([
+      `me:section:start:${nonce}`,
+      `me:section:brawlers:${nonce}`,
+      `me:section:activity:${nonce}`,
+      `me:section:history:${nonce}`,
+      `me:section:season:${nonce}`,
+      `me:section:accounts:${nonce}`,
+    ]);
+  });
+
+  it('renders the activity page from stored battles and snapshots without BrawlTools', async () => {
+    const command = chatInteraction();
+    await handleMe(command);
+    const nonce = nonceFrom(editPayload(command));
+    const click = componentInteraction(`me:section:activity:${nonce}`);
+
+    await handleMeComponent(click);
+
+    expect(mocks.service.loadPlayerHistory).toHaveBeenCalledWith({
+      tag: '#2c0y',
+      period: '30d',
+      guildId: GUILD_ID,
+    });
+    expect(mocks.service.loadPlayerBattles).toHaveBeenCalledWith({
+      tag: '#2c0y',
+      period: '30d',
+      guildId: GUILD_ID,
+    });
+    expect(mocks.brawltools.loadMeBrawlToolsView).not.toHaveBeenCalled();
+    expect(embedTitle(editPayload(click))).toBe('Activity');
+  });
+
+  it('uses BrawlTools only for the history and season pages', async () => {
+    mocks.brawltools.loadMeBrawlToolsView.mockResolvedValue({
+      ranked: { season: null, entries: 0, seasons: [], items: [] },
+      seasons: [{ trophySeason: 42, timestamp: 1, trophyStart: 100, trophyEnd: 150, push: 50 }],
+      credited: true,
+    });
+    const command = chatInteraction();
+    await handleMe(command);
+    const historyNonce = nonceFrom(editPayload(command));
+
+    const historyClick = componentInteraction(`me:section:history:${historyNonce}`);
+    await handleMeComponent(historyClick);
+    expect(mocks.brawltools.loadMeBrawlToolsView).toHaveBeenCalledWith('#2c0y');
+    expect(mocks.service.loadPlayerClubs).toHaveBeenCalledWith({ tag: '#2c0y', guildId: GUILD_ID });
+    expect(embedTitle(editPayload(historyClick))).toBe('History');
+
+    const seasonNonce = nonceFrom(editPayload(historyClick));
+    const seasonClick = componentInteraction(`me:section:season:${seasonNonce}`);
+    await handleMeComponent(seasonClick);
+    expect(mocks.brawltools.loadMeBrawlToolsView).toHaveBeenCalledTimes(2);
+    expect(embedTitle(editPayload(seasonClick))).toBe('Season');
+  });
+
+  it('shows linked accounts without loading player stats', async () => {
+    const command = chatInteraction();
+    await handleMe(command);
+    const nonce = nonceFrom(editPayload(command));
+    const click = componentInteraction(`me:section:accounts:${nonce}`);
+
+    await handleMeComponent(click);
+
+    expect(mocks.verification.listLinkedAccounts).toHaveBeenCalledWith(USER_ID);
+    expect(mocks.service.loadPlayerProfile).toHaveBeenCalledTimes(1);
+    expect(embedTitle(editPayload(click))).toBe('Accounts');
+  });
+
+  it('rechecks verification on every section click', async () => {
+    const command = chatInteraction();
+    await handleMe(command);
+    const nonce = nonceFrom(editPayload(command));
+    mocks.verification.findVerifiedPlayerForDiscordUser.mockResolvedValue(null);
+    const click = componentInteraction(`me:section:brawlers:${nonce}`);
+
+    await handleMeComponent(click);
+
+    expect(mocks.service.loadPlayerBrawlers).not.toHaveBeenCalled();
     expect(editPayload(click).content).toContain('do not have a verified Brawl Stars player');
   });
 });

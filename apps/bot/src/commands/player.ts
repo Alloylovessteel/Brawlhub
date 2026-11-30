@@ -149,7 +149,7 @@ async function handleMeProfile(interaction: ChatInputCommandInteraction): Promis
     guildId: guildId ?? '',
     userId: interaction.user.id,
     tag: resolved.tag,
-    section: 'summary',
+    section: 'start',
     page: 1,
   };
   const nonce = isDm ? 'dm' : createMeSession(session);
