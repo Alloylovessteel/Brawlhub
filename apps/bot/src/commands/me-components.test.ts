@@ -104,6 +104,7 @@ interface ReplyPayload {
   readonly content?: string | null;
   readonly embeds?: unknown[];
   readonly components?: Array<{ components: Array<{ data: { custom_id?: string } }> }>;
+  readonly files?: readonly unknown[];
   readonly attachments?: readonly unknown[];
   readonly allowedMentions?: { readonly parse?: readonly string[] };
 }
@@ -165,8 +166,8 @@ beforeEach(() => {
   mocks.image.buildMeImageReply.mockReset().mockResolvedValue({
     kind: 'ok',
     payload: {
-      content: 'Season progress for Alpha',
-      files: [{ name: 'brawlhub-2C0Y-season.png' }],
+      content: 'Player card for Alpha (#2C0Y) • Image by BrawlTools',
+      files: [{ name: 'brawlhub-2C0Y.png' }],
       components: [],
     },
   });
@@ -191,6 +192,14 @@ describe('interactive /me', () => {
 
     const firstPayload = editPayload(command);
     expect(firstPayload.embeds).toHaveLength(1);
+    expect(firstPayload.files).toHaveLength(1);
+    expect(firstPayload.content).toContain('Image by BrawlTools');
+    expect(mocks.image.buildMeImageReply).toHaveBeenCalledWith({
+      guildId: GUILD_ID,
+      userId: USER_ID,
+      tag: '#2c0y',
+      mode: 'profile',
+    });
     const firstNonce = nonceFrom(firstPayload);
 
     const brawlersClick = componentInteraction(`me:section:brawlers:${firstNonce}`);
@@ -212,7 +221,18 @@ describe('interactive /me', () => {
     const rotatedClick = componentInteraction(`me:section:summary:${secondNonce}`);
     await handleMeComponent(rotatedClick);
     expect(mocks.service.loadPlayerProfile).toHaveBeenCalledTimes(2);
-    expect(editPayload(rotatedClick).content).toBeNull();
+    expect(editPayload(rotatedClick).content).toContain('Image by BrawlTools');
+  });
+
+  it('keeps the Start embed when its profile card cannot be built', async () => {
+    mocks.image.buildMeImageReply.mockResolvedValueOnce({ kind: 'not-found', tag: '#2c0y' });
+    const command = chatInteraction();
+
+    await handleMe(command);
+
+    expect(embedTitle(editPayload(command))).toBe('Summary');
+    expect(editPayload(command).files).toEqual([]);
+    expect(editPayload(command).embeds).toHaveLength(1);
   });
 
   it('never embeds the player tag in component custom IDs', async () => {
@@ -373,7 +393,7 @@ describe('interactive /me', () => {
       tag: '2C0Y',
       mode: 'season',
     });
-    expect(editPayload(click).content).toBe('Season progress for Alpha');
+    expect(editPayload(click).content).toContain('Player card for Alpha');
     expect(editPayload(click).attachments).toEqual([]);
     expect(editPayload(click).allowedMentions).toEqual({ parse: [] });
   });

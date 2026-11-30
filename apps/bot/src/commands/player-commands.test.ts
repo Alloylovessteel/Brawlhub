@@ -42,6 +42,10 @@ const mocks = vi.hoisted(() => ({
   meChart: {
     handleMeChart: vi.fn(),
   },
+  meImage: {
+    handleMeImage: vi.fn(),
+    buildMeImageReply: vi.fn(),
+  },
 }));
 
 vi.mock('../config', () => ({ getBotConfig: () => mocks.config }));
@@ -53,6 +57,7 @@ vi.mock('../metadata/assets', () => ({
 vi.mock('../verification/index', () => mocks.verification);
 vi.mock('./me-live.js', () => mocks.meLive);
 vi.mock('./me-chart.js', () => mocks.meChart);
+vi.mock('./me-image.js', () => mocks.meImage);
 
 import { handleMe, handleMeAutocomplete, meCommandData } from './player';
 import {
@@ -260,6 +265,15 @@ beforeEach(() => {
   mocks.meLive.handleMeLive.mockReset();
   mocks.meLive.handleMeLiveStop.mockReset();
   mocks.meChart.handleMeChart.mockReset();
+  mocks.meImage.handleMeImage.mockReset();
+  mocks.meImage.buildMeImageReply.mockReset().mockResolvedValue({
+    kind: 'ok',
+    payload: {
+      content: 'Player card for Alpha (#2C0Y)',
+      files: [],
+      components: [],
+    },
+  });
 });
 
 describe('/me command', () => {

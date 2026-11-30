@@ -2,9 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { createLogger } from '@brawlhub/logging';
 import {
   ActionRowBuilder,
+  AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
+  type InteractionEditReplyOptions,
 } from 'discord.js';
 import { getBotConfig } from '../config';
 import type { CommandComponentInteraction } from '../discord/interactions.js';
@@ -322,6 +324,10 @@ function sectionRows(
 export interface MePayload {
   readonly embeds: EmbedBuilder[];
   readonly components: ActionRowBuilder<ButtonBuilder>[];
+  /** Credit/caption for the attached profile card, including BrawlTools credit when used. */
+  readonly content?: string | null;
+  /** The BrawlTools-style profile PNG, with the local renderer as fallback. */
+  readonly files?: readonly AttachmentBuilder[];
 }
 
 export type MeBuildResult =
@@ -352,11 +358,37 @@ export async function buildMeResponse(
     const result = await loadPlayerProfile({ tag: session.tag, guildId });
     if (result.kind !== 'ok') return { kind: 'lookup-failure', failure: result };
     const iconUrl = await resolvePlayerIconUrl(result.value.player.iconId);
+
+    // Start is the BrawlTools-style player card page. Official profile data is
+    // already loaded above; the card builder retries it with the same rules and
+    // uses BrawlTools only as a best-effort image enhancement.
+    let content: string | null = null;
+    let files: readonly AttachmentBuilder[] = [];
+    try {
+      const card = await buildMeImageReply({
+        guildId,
+        userId: session.userId,
+        tag: session.tag,
+        mode: 'profile',
+      });
+      if (card.kind === 'ok') {
+        content = card.payload.content;
+        files = card.payload.files;
+      }
+    } catch (error) {
+      // The stored-data summary remains valid; a card failure never breaks /me.
+      logger.warn('Could not attach the /me profile card', {
+        error: error instanceof Error ? error.message : 'unknown error',
+      });
+    }
+
     return {
       kind: 'ok',
       payload: {
         embeds: [buildMeSummaryEmbed(result.value, config, iconUrl)],
         components: sectionRows(nonce, section),
+        content,
+        files,
       },
     };
   }
@@ -483,11 +515,13 @@ async function respondWithSession(
     });
     return;
   }
-  await interaction.editReply({
+  const editPayload: InteractionEditReplyOptions = {
     ...built.payload,
-    content: null,
     allowedMentions: { parse: [] },
-  });
+  };
+  // Keep the profile-card caption/credit visible while navigating sections.
+  // Omitting `content` on other pages leaves the existing caption untouched.
+  await interaction.editReply(editPayload);
 }
 
 async function respondInvalidControl(interaction: CommandComponentInteraction): Promise<void> {
