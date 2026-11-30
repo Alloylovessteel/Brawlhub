@@ -79,6 +79,56 @@ describe('createBrawlToolsClient', () => {
     expect((init.headers as Record<string, string>)['X-API-Key']).toBe('bt-secret');
   });
 
+  it('parses the free player summary without putting the key in the URL', async () => {
+    const fetchFn = vi.fn(async () =>
+      response(
+        JSON.stringify({
+          timestamp: 1796017844,
+          data: {
+            name: 'Alpha',
+            expLevel: 173,
+            playedHours: 705.6,
+            creationYear: 2021,
+            recordRank: 6,
+            recordPoints: 27580,
+            masteryPoints: 121740,
+            seasonHighestTrophies: 31795,
+            '3vs3Victories': 8734,
+            club: { name: 'Test Club', tag: '#2UG9UGQJY' },
+            brawlers: [{ power: 11, starPowers: [1, 2], gadgets: [3], gears: [], hyperCharges: [4] }],
+          },
+        }),
+        200,
+        'application/json',
+      ),
+    );
+    const client = createBrawlToolsClient({
+      apiKey: 'bt-secret',
+      baseUrl: 'https://api.example.test',
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+
+    const summary = await client.fetchPlayerSummary('#2c0y');
+
+    expect(summary).toMatchObject({
+      tag: '2C0Y',
+      name: 'Alpha',
+      playedHours: 705.6,
+      creationYear: 2021,
+      recordRank: 6,
+      recordPoints: 27580,
+      masteryPoints: 121740,
+      seasonHighestTrophies: 31795,
+      threeVsThreeVictories: 8734,
+      club: { name: 'Test Club', tag: '#2UG9UGQJY' },
+      brawlers: [{ power: 11, starPowers: 2, gadgets: 1, gears: 0, hyperCharges: 1 }],
+    });
+    const [url, init] = fetchFn.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://api.example.test/players/%232C0Y');
+    expect(url).not.toContain('bt-secret');
+    expect((init.headers as Record<string, string>)['X-API-Key']).toBe('bt-secret');
+  });
+
   it('reuses a successful image for repeated preset requests', async () => {
     const fetchFn = vi.fn(async () => response(await pngBytes()));
     const client = createBrawlToolsClient({

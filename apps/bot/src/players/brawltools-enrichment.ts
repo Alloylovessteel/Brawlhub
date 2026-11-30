@@ -2,6 +2,7 @@ import {
   createBrawlToolsClient,
   hasBrawlToolsApiKey,
   type BrawlToolsClient,
+  type BrawlToolsPlayerSummary,
   type BrawlToolsRankedHistory,
   type BrawlToolsTrophySeason,
 } from '../brawltools/client.js';
@@ -30,6 +31,38 @@ export interface MeBrawlToolsOptions {
   readonly apiKey?: string | null;
   /** Test/ops override; when omitted the key is read from the environment. */
   readonly configured?: boolean;
+}
+
+/** Free summary fields used only when official stored data cannot supply them. */
+export interface MeClassicToolsView {
+  readonly summary: BrawlToolsPlayerSummary | null;
+}
+
+export const EMPTY_ME_CLASSIC_TOOLS_VIEW: MeClassicToolsView = {
+  summary: null,
+};
+
+/**
+ * Load the text-only Classic Player card enrichment. Official/stored values
+ * always win in the embed builder; the builder decides whether this summary
+ * was actually used before crediting BrawlTools.
+ */
+export async function loadMeClassicToolsView(
+  tag: string,
+  options: MeBrawlToolsOptions = {},
+): Promise<MeClassicToolsView> {
+  const apiKeyOption = options.apiKey === undefined ? {} : { apiKey: options.apiKey };
+  const configured =
+    options.configured ??
+    (options.tools !== undefined ? true : hasBrawlToolsApiKey(apiKeyOption));
+  if (!configured) return EMPTY_ME_CLASSIC_TOOLS_VIEW;
+
+  const tools = options.tools ?? createBrawlToolsClient(apiKeyOption);
+  try {
+    return { summary: await tools.fetchPlayerSummary(tag) };
+  } catch {
+    return EMPTY_ME_CLASSIC_TOOLS_VIEW;
+  }
 }
 
 /** Load the two BrawlTools history pages used by `/me history` and `/me season`. */

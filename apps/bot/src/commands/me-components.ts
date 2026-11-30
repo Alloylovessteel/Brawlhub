@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { createLogger } from '@brawlhub/logging';
 import {
   ActionRowBuilder,
-  AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
@@ -18,7 +17,10 @@ import {
   parsePaginationCustomIdWithState,
 } from '../discord/pagination';
 import { resolveBrawlerPortraitUrl, resolvePlayerIconUrl } from '../metadata/assets.js';
-import { loadMeBrawlToolsView } from '../players/brawltools-enrichment.js';
+import {
+  loadMeBrawlToolsView,
+  loadMeClassicToolsView,
+} from '../players/brawltools-enrichment.js';
 import { listLinkedAccounts } from '../verification/index.js';
 import { buildMeImageReply } from './me-image.js';
 import { ME_IMAGE_MODE_CHOICES, type MeImageMode } from './me-image-modes.js';
@@ -42,10 +44,10 @@ import {
   buildMeAccountsEmbed,
   buildMeActivityEmbed,
   buildMeBrawlersEmbed,
+  buildMeClassicProfileEmbed,
   buildMeHistoryEmbed,
   buildMeMoreEmbed,
   buildMeSeasonEmbed,
-  buildMeSummaryEmbed,
 } from '../players/embed';
 import {
   loadPlayerBattles,
@@ -324,10 +326,6 @@ function sectionRows(
 export interface MePayload {
   readonly embeds: EmbedBuilder[];
   readonly components: ActionRowBuilder<ButtonBuilder>[];
-  /** Credit/caption for the attached profile card, including BrawlTools credit when used. */
-  readonly content?: string | null;
-  /** The BrawlTools-style profile PNG, with the local renderer as fallback. */
-  readonly files?: readonly AttachmentBuilder[];
 }
 
 export type MeBuildResult =
@@ -357,38 +355,27 @@ export async function buildMeResponse(
   if (section === 'start') {
     const result = await loadPlayerProfile({ tag: session.tag, guildId });
     if (result.kind !== 'ok') return { kind: 'lookup-failure', failure: result };
-    const iconUrl = await resolvePlayerIconUrl(result.value.player.iconId);
 
-    // Start is the BrawlTools-style player card page. Official profile data is
-    // already loaded above; the card builder retries it with the same rules and
-    // uses BrawlTools only as a best-effort image enhancement.
-    let content: string | null = null;
-    let files: readonly AttachmentBuilder[] = [];
-    try {
-      const card = await buildMeImageReply({
-        guildId,
-        userId: session.userId,
-        tag: session.tag,
-        mode: 'profile',
-      });
-      if (card.kind === 'ok') {
-        content = card.payload.content;
-        files = card.payload.files;
-      }
-    } catch (error) {
-      // The stored-data summary remains valid; a card failure never breaks /me.
-      logger.warn('Could not attach the /me profile card', {
-        error: error instanceof Error ? error.message : 'unknown error',
-      });
-    }
-
+    // The Classic Player card is a message, not an image. Official profile data
+    // is authoritative; stored snapshots supply trophy progression and the
+    // BrawlTools summary only fills fields the official payload cannot prove.
+    const [iconUrl, historyResult, tools] = await Promise.all([
+      resolvePlayerIconUrl(result.value.player.iconId),
+      loadPlayerHistory({ tag: session.tag, period: '30d', guildId }),
+      loadMeClassicToolsView(session.tag),
+    ]);
+    const progression = historyResult.kind === 'ok' ? historyResult.value.progression : null;
     return {
       kind: 'ok',
       payload: {
-        embeds: [buildMeSummaryEmbed(result.value, config, iconUrl)],
+        embeds: [
+          buildMeClassicProfileEmbed(
+            { profile: result.value, progression, tools },
+            config,
+            iconUrl,
+          ),
+        ],
         components: sectionRows(nonce, section),
-        content,
-        files,
       },
     };
   }
@@ -519,8 +506,6 @@ async function respondWithSession(
     ...built.payload,
     allowedMentions: { parse: [] },
   };
-  // Keep the profile-card caption/credit visible while navigating sections.
-  // Omitting `content` on other pages leaves the existing caption untouched.
   await interaction.editReply(editPayload);
 }
 

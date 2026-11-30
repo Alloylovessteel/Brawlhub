@@ -21,7 +21,7 @@ BrawlHub now registers **9 top-level slash commands** instead of **42**: `/clubs
 | Current command | Retired top-level command(s) now found here |
 | --- | --- |
 | `/clubs` | `/club`, `/clubs`, `/club-members`, `/club-leaderboard`, `/club-log`, `/club-history`, `/club-compare`, `/view`, `/club-overview`, `/clublogs`, `/register-club`, `/remove-club`, `/leaderboard`, `/events` |
-| `/me` | `/me profile` opens Start/Brawlers/Activity/History/Season/Accounts pages and attaches the BrawlTools-style player card on Start; `/me image` posts a public player image with a clickable preset dropdown, and `/me chart` posts stored/BrawlTools charts; `/brawlers`, `/brawler` → `/me brawlers list|detail` |
+| `/me` | `/me profile` opens Start/Brawlers/Activity/History/Season/Accounts pages and renders the BrawlTools-style Classic Player card as a text embed on Start (no PNG attachment); `/me image` posts a public player image with a clickable preset dropdown, and `/me chart` posts stored/BrawlTools charts; `/brawlers`, `/brawler` → `/me brawlers list|detail` |
 | `/player` | `/player-history`, `/player-battles`, `/player-clubs`, `/player-compare`, plus ranked/trophy/push/best-performance views |
 | `/members` | `/members`, `/member-history`, `/member-search` (roster, history and player/discord searches only) |
 | `/verify` | `/verify`, `/account verify`, `/unverify-one`, `/unverify-all`, `/delete-me`, `/tag-set` → `/verify links set` |

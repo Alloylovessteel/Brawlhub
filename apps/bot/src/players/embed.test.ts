@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import type { BrawlToolsPlayerSummary } from '../brawltools/client.js';
+import type { TrophyProgression } from '../clubs/types';
 import { paginate } from '../discord/pagination';
 import {
   buildBrawlerDetailEmbed,
   buildMeActivityEmbed,
+  buildMeClassicProfileEmbed,
   buildMeHistoryEmbed,
   buildMeMoreEmbed,
   buildMeSeasonEmbed,
@@ -114,6 +117,38 @@ function json(embed: ReturnType<typeof buildPlayerProfileEmbed>) {
     footer?: { text: string };
   };
 }
+
+function classicSummary(overrides: Partial<BrawlToolsPlayerSummary> = {}): BrawlToolsPlayerSummary {
+  return {
+    tag: '2C0Y',
+    name: 'Alpha',
+    trophies: 5000,
+    highestTrophies: 5200,
+    totalPrestigeLevel: null,
+    rankedPoints: null,
+    highestSeasonRankedPoints: null,
+    highestRankedPoints: null,
+    seasonHighestTrophies: null,
+    expLevel: null,
+    creationYear: null,
+    playedHours: null,
+    soloVictories: null,
+    duoVictories: null,
+    threeVsThreeVictories: null,
+    highestWinStreak: null,
+    masteryPoints: null,
+    recordRank: null,
+    recordPoints: null,
+    isQualifiedFromChampionshipChallenge: null,
+    fameTierName: null,
+    famePoints: null,
+    club: null,
+    brawlers: [],
+    ...overrides,
+  };
+}
+
+const classicProgression: TrophyProgression = { today: 81, week: 81, season: 1588 };
 
 describe('player embeds', () => {
   it('renders profile details with Brawlify and configured club links', () => {
@@ -538,5 +573,98 @@ describe('player embeds', () => {
       expect(field.name.length).toBeLessThanOrEqual(256);
       expect(field.value.length).toBeLessThanOrEqual(1024);
     }
+  });
+});
+
+describe('Classic Player embed', () => {
+  it('renders a message-only card with the exact field order', () => {
+    const data = json(
+      buildMeClassicProfileEmbed(
+        {
+          profile: profile({
+            player: identity({
+              totalPrestigeLevel: 51,
+              soloVictories: 999,
+              duoVictories: 238,
+              threeVsThreeVictories: 8734,
+              rankedElo: 3900,
+              fameTierName: 'Insane III',
+              isQualifiedFromChampionshipChallenge: false,
+              megaPig: { date: '2026-46', wins: 6, draws: null, losses: null, ticketsUsed: 6 },
+            }),
+          }),
+          progression: classicProgression,
+          tools: {
+            summary: classicSummary({
+              playedHours: 705.6,
+              creationYear: 2021,
+              recordRank: 6,
+              recordPoints: 27580,
+              masteryPoints: 121740,
+            }),
+          },
+        },
+        config,
+      ),
+    );
+
+    expect(data.title).toContain('[Alpha](https://brawlify.com/player/2C0Y) (#2C0Y)');
+    expect((data.fields ?? []).map((field) => field.name)).toEqual([
+      'Club',
+      'Matches played',
+      'Trophies',
+      'Trophy Progression',
+      'Total Prestige',
+      'Records',
+      'Wins',
+      'Ranked',
+      'Brawlers',
+      'Mega Pig',
+      'Other Stats',
+    ]);
+    const field = (name: string) =>
+      (data.fields ?? []).find((candidate) => candidate.name === name)?.value ?? '';
+    expect(field('Matches played')).toContain('29 Days (706 Hours)');
+    expect(field('Trophy Progression')).toContain('Today +81');
+    expect(field('Records')).toContain('Rank 6');
+    expect(field('Wins')).toContain('Solo 999');
+    expect(field('Brawlers')).toContain('Power 11 1');
+    expect(field('Mega Pig')).toContain('2026-46');
+    expect(JSON.stringify(data)).not.toContain('Costs to max');
+    expect(data.footer?.text).toContain('BrawlTools credited');
+  });
+
+  it('does not credit BrawlTools when every displayed value is official', () => {
+    const data = json(
+      buildMeClassicProfileEmbed(
+        {
+          profile: profile({
+            player: identity({
+              expLevel: 173,
+              totalPrestigeLevel: 51,
+              rankedElo: 3900,
+            }),
+          }),
+          progression: classicProgression,
+          tools: {
+            summary: classicSummary({
+              trophies: 5000,
+              highestTrophies: 5200,
+              expLevel: 173,
+              totalPrestigeLevel: 51,
+              rankedPoints: 3900,
+              club: { name: 'BrawlTools Club', tag: '#OTHER' },
+              brawlers: [{ power: 11, starPowers: 2, gadgets: 2, gears: 1, hyperCharges: 1 }],
+            }),
+          },
+        },
+        config,
+      ),
+    );
+
+    expect(data.footer?.text).toContain('Official stored data only');
+    expect(data.footer?.text).not.toContain('BrawlTools');
+    expect(JSON.stringify(data)).not.toContain('BrawlTools Club');
+    expect(JSON.stringify(data)).not.toContain('Image by BrawlTools');
   });
 });

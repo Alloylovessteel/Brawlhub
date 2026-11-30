@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   },
   brawltools: {
     loadMeBrawlToolsView: vi.fn(),
+    loadMeClassicToolsView: vi.fn(),
   },
   image: {
     buildMeImageReply: vi.fn(),
@@ -38,7 +39,7 @@ vi.mock('../metadata/assets.js', () => ({
 vi.mock('../players/embed', async () => {
   const { EmbedBuilder } = await import('discord.js');
   return {
-    buildMeSummaryEmbed: vi.fn(() => new EmbedBuilder().setTitle('Summary')),
+    buildMeClassicProfileEmbed: vi.fn(() => new EmbedBuilder().setTitle('Classic Player')),
     buildMeBrawlersEmbed: vi.fn(() => new EmbedBuilder().setTitle('Brawlers')),
     buildMeMoreEmbed: vi.fn(() => new EmbedBuilder().setTitle('More')),
     buildMeActivityEmbed: vi.fn(() => new EmbedBuilder().setTitle('Activity')),
@@ -158,6 +159,7 @@ beforeEach(() => {
     seasons: null,
     credited: false,
   });
+  mocks.brawltools.loadMeClassicToolsView.mockReset().mockResolvedValue({ summary: null });
   mocks.service.loadPlayerProfile.mockResolvedValue(okProfile());
   mocks.service.loadPlayerBrawlers.mockResolvedValue(okBrawlers());
   mocks.service.loadPlayerHistory.mockResolvedValue(okStored());
@@ -192,14 +194,11 @@ describe('interactive /me', () => {
 
     const firstPayload = editPayload(command);
     expect(firstPayload.embeds).toHaveLength(1);
-    expect(firstPayload.files).toHaveLength(1);
-    expect(firstPayload.content).toContain('Image by BrawlTools');
-    expect(mocks.image.buildMeImageReply).toHaveBeenCalledWith({
-      guildId: GUILD_ID,
-      userId: USER_ID,
-      tag: '#2c0y',
-      mode: 'profile',
-    });
+    expect(embedTitle(firstPayload)).toBe('Classic Player');
+    expect(firstPayload.files).toBeUndefined();
+    expect(firstPayload.content).toBeUndefined();
+    expect(mocks.brawltools.loadMeClassicToolsView).toHaveBeenCalledWith('#2c0y');
+    expect(mocks.image.buildMeImageReply).not.toHaveBeenCalled();
     const firstNonce = nonceFrom(firstPayload);
 
     const brawlersClick = componentInteraction(`me:section:brawlers:${firstNonce}`);
@@ -221,17 +220,17 @@ describe('interactive /me', () => {
     const rotatedClick = componentInteraction(`me:section:summary:${secondNonce}`);
     await handleMeComponent(rotatedClick);
     expect(mocks.service.loadPlayerProfile).toHaveBeenCalledTimes(2);
-    expect(editPayload(rotatedClick).content).toContain('Image by BrawlTools');
+    expect(embedTitle(editPayload(rotatedClick))).toBe('Classic Player');
   });
 
-  it('keeps the Start embed when its profile card cannot be built', async () => {
-    mocks.image.buildMeImageReply.mockResolvedValueOnce({ kind: 'not-found', tag: '#2c0y' });
+  it('keeps the text-only Start card when BrawlTools enrichment is unavailable', async () => {
+    mocks.brawltools.loadMeClassicToolsView.mockResolvedValueOnce({ summary: null });
     const command = chatInteraction();
 
     await handleMe(command);
 
-    expect(embedTitle(editPayload(command))).toBe('Summary');
-    expect(editPayload(command).files).toEqual([]);
+    expect(embedTitle(editPayload(command))).toBe('Classic Player');
+    expect(editPayload(command).files).toBeUndefined();
     expect(editPayload(command).embeds).toHaveLength(1);
   });
 
@@ -458,7 +457,7 @@ describe('interactive /me', () => {
     expect(embedTitle(editPayload(click))).toBe('Activity');
   });
 
-  it('uses BrawlTools only for the history and season pages', async () => {
+  it('uses history enrichment only for the history and season pages', async () => {
     mocks.brawltools.loadMeBrawlToolsView.mockResolvedValue({
       ranked: { season: null, entries: 0, seasons: [], items: [] },
       seasons: [{ trophySeason: 42, timestamp: 1, trophyStart: 100, trophyEnd: 150, push: 50 }],
@@ -466,6 +465,7 @@ describe('interactive /me', () => {
     });
     const command = chatInteraction();
     await handleMe(command);
+    expect(mocks.brawltools.loadMeBrawlToolsView).not.toHaveBeenCalled();
     const historyNonce = nonceFrom(editPayload(command));
 
     const historyClick = componentInteraction(`me:section:history:${historyNonce}`);

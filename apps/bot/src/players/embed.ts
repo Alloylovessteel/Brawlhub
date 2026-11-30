@@ -12,7 +12,7 @@ import {
 import { EmbedBuilder } from 'discord.js';
 import type { BotConfig, BotEmojiConfig } from '../config';
 import { formatAbsoluteTime, formatSyncTime, fitEmbedToDiscordLimits } from '../clubs/embed';
-import type { HistoryPeriod } from '../clubs/types';
+import type { HistoryPeriod, TrophyProgression } from '../clubs/types';
 import {
   cleanTag,
   escapeMarkdown,
@@ -45,7 +45,7 @@ import type {
   BrawlToolsRankedSeason,
   BrawlToolsTrophySeason,
 } from '../brawltools/client.js';
-import type { MeBrawlToolsView } from './brawltools-enrichment.js';
+import type { MeBrawlToolsView, MeClassicToolsView } from './brawltools-enrichment.js';
 
 const EMBED_COLOR = EMBED_COLORS.player;
 
@@ -971,6 +971,234 @@ export function buildPlayerCompareEmbed(
   embed.setFooter({
     text: truncate(
       view.aligned ? 'Stored snapshots are aligned.' : 'Stored snapshots are not aligned.',
+      2048,
+    ),
+  });
+  return fitEmbedToDiscordLimits(embed);
+}
+
+/** Format total play time; an exact matches-played count is not exposed. */
+function formatPlayTime(hours: number): string | null {
+  if (!Number.isFinite(hours) || hours < 0) return null;
+  const totalHours = Math.round(hours);
+  const days = Math.floor(totalHours / 24);
+  const formattedHours = formatInteger(totalHours) ?? String(totalHours);
+  const formattedDays = formatInteger(days) ?? String(days);
+  return `${formattedDays} Days (${formattedHours} Hours)`;
+}
+
+function formatRankedValue(name: string | null | undefined, elo: number | null): string | null {
+  if ((name === null || name === undefined) && elo === null) return null;
+  const parts: string[] = [];
+  if (name !== null && name !== undefined) parts.push(codeLabel(name));
+  if (elo !== null) parts.push(`${formatInteger(elo) ?? elo} Elo`);
+  return parts.join(' | ');
+}
+
+export interface MeClassicProfileInput {
+  readonly profile: PlayerProfileView;
+  readonly progression: TrophyProgression | null;
+  readonly tools: MeClassicToolsView;
+}
+
+/**
+ * Text-only Classic Player card for `/me profile` Start. Official/stored values
+ * always take precedence; BrawlTools values are used only for fields the
+ * official payload cannot prove and are credited only when actually displayed.
+ */
+export function buildMeClassicProfileEmbed(
+  input: MeClassicProfileInput,
+  config: PlayerEmbedConfig,
+  iconUrl: string | null = null,
+): EmbedBuilder {
+  const { profile, progression, tools } = input;
+  const summary = tools.summary;
+  const emoji = profileEmojis(config);
+  let usedBrawlTools = false;
+  /** Read a BrawlTools-only value and record that it was really displayed. */
+  const toolsValue = <T>(value: T | null | undefined): T | null => {
+    if (value === null || value === undefined) return null;
+    usedBrawlTools = true;
+    return value;
+  };
+
+  const lastBattleAt = profile.player.lastBattleAt ?? null;
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLOR)
+    .setTitle(truncate(`${playerName(profile, config)} (${displayTag(profile.player.tag)})`, 256))
+    .setDescription(
+      truncate(
+        mdParagraphs(
+          lastBattleAt === null
+            ? ''
+            : `${emoji.online} Last battle ${formatAbsoluteTime(lastBattleAt) ?? lastBattleAt}`,
+          mdKeyValue('Source', profile.source === 'live' ? 'live official API' : 'stored sync data'),
+          profile.apiIssue === null ? '' : mdKeyValue('API notice', profile.apiIssue),
+        ),
+        2048,
+      ),
+    );
+  applyThumbnail(embed, iconUrl);
+
+  const addField = (name: string, lines: readonly (string | null)[]): void => {
+    const value = lines.filter((line): line is string => line !== null && line.length > 0);
+    if (value.length === 0) return;
+    embed.addFields({ name, value: truncate(mdLabelLines(value), 1024) });
+  };
+
+  const officialClub = profile.currentClub ?? null;
+  const clubText =
+    officialClub === null
+      ? toolsValue(summary?.club?.name ?? null)
+      : clubName(officialClub, config);
+  addField('Club', [clubText === null ? null : `${emoji.club} ${clubText}`]);
+
+  const playedHours = toolsValue(summary?.playedHours ?? null);
+  const sinceYear = toolsValue(summary?.creationYear ?? null);
+  addField('Matches played', [
+    playedHours === null ? null : `${emoji.sync} ${formatPlayTime(playedHours)}`,
+    sinceYear === null ? null : `Since ${sinceYear}`,
+  ]);
+
+  const brawlerTrophies = profile.brawlers.reduce(
+    (total, brawler) => total + (brawler.trophies ?? 0),
+    0,
+  );
+  const averageTrophies =
+    profile.brawlers.length > 0 ? Math.floor(brawlerTrophies / profile.brawlers.length) : null;
+  const currentTrophies = formatInteger(profile.player.trophies);
+  const highestTrophies = formatInteger(profile.player.highestTrophies);
+  const seasonHigh = toolsValue(summary?.seasonHighestTrophies ?? null);
+  addField('Trophies', [
+    currentTrophies !== null && highestTrophies !== null
+      ? `${emoji.trophies} ${currentTrophies}/${highestTrophies}`
+      : (currentTrophies ?? highestTrophies) === null
+        ? null
+        : `${emoji.trophies} ${currentTrophies ?? highestTrophies}`,
+    averageTrophies === null ? null : `Average ${formatInteger(averageTrophies) ?? averageTrophies}`,
+    seasonHigh === null ? null : `Season high ${formatInteger(seasonHigh) ?? seasonHigh}`,
+  ]);
+
+  if (progression !== null) {
+    addField('Trophy Progression', [
+      progression.today === null ? null : `Today ${formatDelta(progression.today)}`,
+      progression.week === null ? null : `Week ${formatDelta(progression.week)}`,
+      progression.season === null ? null : `Season ${formatDelta(progression.season)}`,
+    ]);
+  }
+
+  const prestige =
+    profile.player.totalPrestigeLevel ?? toolsValue(summary?.totalPrestigeLevel ?? null);
+  addField('Total Prestige', [
+    prestige === null ? null : `${emoji.rank} ${formatInteger(prestige) ?? prestige}`,
+  ]);
+
+  const recordRank = toolsValue(summary?.recordRank ?? null);
+  const recordPoints = toolsValue(summary?.recordPoints ?? null);
+  addField('Records', [
+    recordRank === null ? null : `${emoji.rank} Rank ${formatInteger(recordRank) ?? recordRank}`,
+    recordPoints === null ? null : `Points ${formatInteger(recordPoints) ?? recordPoints}`,
+  ]);
+
+  const officialStreak = profile.brawlers.reduce(
+    (best, brawler) => Math.max(best, brawler.maxWinStreak ?? 0),
+    0,
+  );
+  const bestStreak = officialStreak > 0 ? officialStreak : toolsValue(summary?.highestWinStreak ?? null);
+  const soloWins = profile.player.soloVictories ?? toolsValue(summary?.soloVictories ?? null);
+  const duoWins = profile.player.duoVictories ?? toolsValue(summary?.duoVictories ?? null);
+  const threeVsThreeWins =
+    profile.player.threeVsThreeVictories ?? toolsValue(summary?.threeVsThreeVictories ?? null);
+  addField('Wins', [
+    soloWins === null ? null : `${emoji.wins} Solo ${formatInteger(soloWins) ?? soloWins}`,
+    duoWins === null ? null : `Duo ${formatInteger(duoWins) ?? duoWins}`,
+    threeVsThreeWins === null
+      ? null
+      : `3v3 ${formatInteger(threeVsThreeWins) ?? threeVsThreeWins}`,
+    bestStreak === null ? null : `Best streak ${formatInteger(bestStreak) ?? bestStreak}`,
+  ]);
+
+  const rankedCurrent =
+    formatRankedValue(profile.player.rankedRankName, profile.player.rankedElo) ??
+    (() => {
+      const elo = toolsValue(summary?.rankedPoints ?? null);
+      return elo === null ? null : `${formatInteger(elo) ?? elo} Elo`;
+    })();
+  const rankedSeasonHigh =
+    formatRankedValue(
+      profile.player.highestSeasonRankedRankName,
+      profile.player.highestSeasonRankedElo,
+    ) ??
+    (() => {
+      const elo = toolsValue(summary?.highestSeasonRankedPoints ?? null);
+      return elo === null ? null : `${formatInteger(elo) ?? elo} Elo`;
+    })();
+  addField('Ranked', [
+    rankedCurrent === null ? null : `${emoji.ranked} Current: ${rankedCurrent}`,
+    rankedSeasonHigh === null ? null : `Season high: ${rankedSeasonHigh}`,
+  ]);
+
+  const officialRoster = profile.brawlers;
+  const rosterIsTools = officialRoster.length === 0 && (summary?.brawlers.length ?? 0) > 0;
+  if (rosterIsTools) usedBrawlTools = true;
+  const roster = rosterIsTools
+    ? (summary?.brawlers ?? []).map((brawler) => ({
+        trophies: 0,
+        power: brawler.power,
+        gadgets: brawler.gadgets,
+        starPowers: brawler.starPowers,
+        gears: brawler.gears,
+        hyperCharges: brawler.hyperCharges,
+      }))
+    : officialRoster;
+  const unlocked =
+    profile.stats?.brawlerCount ??
+    (roster.length > 0 ? roster.length : toolsValue(summary?.brawlers.length ?? null));
+  const sumAccessory = (key: 'gadgets' | 'starPowers' | 'gears' | 'hyperCharges'): number =>
+    roster.reduce((total, brawler) => total + (brawler[key] ?? 0), 0);
+  addField('Brawlers', [
+    unlocked === null ? null : `${emoji.trophies} Unlocked ${formatInteger(unlocked) ?? unlocked}`,
+    `Power 10 ${roster.filter((brawler) => brawler.power === 10).length} • Power 11 ${roster.filter((brawler) => brawler.power === 11).length}`,
+    `Star Powers ${formatInteger(sumAccessory('starPowers')) ?? 0} • Gadgets ${formatInteger(sumAccessory('gadgets')) ?? 0}`,
+    `Gears ${formatInteger(sumAccessory('gears')) ?? 0} • HyperCharges ${formatInteger(sumAccessory('hyperCharges')) ?? 0}`,
+  ]);
+
+  const megaPig = profile.player.megaPig;
+  const megaPigWins = megaPig?.wins ?? null;
+  const megaPigDraws = megaPig?.draws ?? null;
+  const megaPigLosses = megaPig?.losses ?? null;
+  const megaPigTickets = megaPig?.ticketsUsed ?? null;
+  addField('Mega Pig', [
+    megaPig?.date ?? null,
+    megaPigWins === null ? null : `Wins ${formatInteger(megaPigWins) ?? megaPigWins}`,
+    megaPigDraws === null ? null : `Draws ${formatInteger(megaPigDraws) ?? megaPigDraws}`,
+    megaPigLosses === null ? null : `Losses ${formatInteger(megaPigLosses) ?? megaPigLosses}`,
+    megaPigTickets === null ? null : `Tickets ${formatInteger(megaPigTickets) ?? megaPigTickets}`,
+  ]);
+
+  const qualified = profile.player.isQualifiedFromChampionshipChallenge ?? null;
+  const creationYear = toolsValue(summary?.creationYear ?? null);
+  const expLevel = profile.player.expLevel ?? toolsValue(summary?.expLevel ?? null);
+  const masteryPoints = toolsValue(summary?.masteryPoints ?? null);
+  const fameTier = profile.player.fameTierName ?? null;
+  addField('Other Stats', [
+    creationYear === null ? null : `Created ${creationYear}`,
+    expLevel === null ? null : `Level ${formatInteger(expLevel) ?? expLevel}`,
+    masteryPoints === null ? null : `Mastery ${formatInteger(masteryPoints) ?? masteryPoints}`,
+    fameTier === null ? null : `Fame ${codeLabel(fameTier)}`,
+    qualified === null
+      ? null
+      : `Championship Challenge ${qualified ? 'qualified' : 'not qualified'}`,
+  ]);
+
+  embed.setFooter({
+    text: truncate(
+      mdParagraphs(
+        usedBrawlTools
+          ? 'Official data authoritative • BrawlTools credited for fields it supplied'
+          : 'Official stored data only',
+        unlocked === null ? '' : `${formatInteger(unlocked) ?? unlocked} brawler(s) in profile`,
+      ),
       2048,
     ),
   });

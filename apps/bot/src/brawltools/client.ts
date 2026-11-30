@@ -206,6 +206,48 @@ function normalizedNumericId(value: number | string): string | null {
   return NUMERIC_ID_PATTERN.test(text) ? text : null;
 }
 
+/** Compact brawler fields used by the text-only Classic Player card. */
+export interface BrawlToolsPlayerSummaryBrawler {
+  readonly power: number | null;
+  readonly starPowers: number;
+  readonly gadgets: number;
+  readonly gears: number;
+  readonly hyperCharges: number;
+}
+
+/**
+ * Free `/players/{tag}` JSON used only for fields official stored data cannot
+ * prove (play time, creation year, records and mastery). Every field is
+ * nullable so the embed can omit anything BrawlTools did not return.
+ */
+export interface BrawlToolsPlayerSummary {
+  readonly tag: string;
+  readonly name: string | null;
+  readonly trophies: number | null;
+  readonly highestTrophies: number | null;
+  readonly totalPrestigeLevel: number | null;
+  readonly rankedPoints: number | null;
+  readonly highestSeasonRankedPoints: number | null;
+  readonly highestRankedPoints: number | null;
+  readonly seasonHighestTrophies: number | null;
+  readonly expLevel: number | null;
+  readonly creationYear: number | null;
+  /** Total played hours, not hours remaining in the current day. */
+  readonly playedHours: number | null;
+  readonly soloVictories: number | null;
+  readonly duoVictories: number | null;
+  readonly threeVsThreeVictories: number | null;
+  readonly highestWinStreak: number | null;
+  readonly masteryPoints: number | null;
+  readonly recordRank: number | null;
+  readonly recordPoints: number | null;
+  readonly isQualifiedFromChampionshipChallenge: boolean | null;
+  readonly fameTierName: string | null;
+  readonly famePoints: number | null;
+  readonly club: { readonly name: string | null; readonly tag: string | null } | null;
+  readonly brawlers: readonly BrawlToolsPlayerSummaryBrawler[];
+}
+
 export interface BrawlToolsRankedPoint {
   readonly timestamp: number;
   readonly season: number;
@@ -289,6 +331,7 @@ export interface BrawlToolsClientOptions {
 }
 
 export interface BrawlToolsClient {
+  fetchPlayerSummary(tag: string): Promise<BrawlToolsPlayerSummary | null>;
   fetchPlayerImage(tag: string, option: number, battle?: string | null): Promise<Buffer | null>;
   fetchPlayerChart(tag: string, option: number): Promise<Buffer | null>;
   fetchClubImage(tag: string, option: number): Promise<Buffer | null>;
@@ -558,6 +601,58 @@ export function createBrawlToolsClient(options: BrawlToolsClientOptions = {}): B
   }
 
   return {
+    async fetchPlayerSummary(tag) {
+      const normalized = validTag(tag);
+      if (normalized === null) return null;
+      const data = await getJson(`/players/%23${normalized}`, {}, 'player summary');
+      if (!isRecord(data)) return null;
+      const club = isRecord(data.club)
+        ? { name: str(data.club.name), tag: str(data.club.tag) }
+        : null;
+      const count = (value: unknown): number =>
+        Array.isArray(value) ? value.length : (int(value) ?? 0);
+      const flag = (value: unknown): boolean | null =>
+        typeof value === 'boolean' ? value : null;
+      const brawlers = array(data.brawlers)
+        .map((entry): BrawlToolsPlayerSummaryBrawler | null => {
+          if (!isRecord(entry)) return null;
+          return {
+            power: int(entry.power),
+            starPowers: count(entry.starPowers),
+            gadgets: count(entry.gadgets),
+            gears: count(entry.gears),
+            hyperCharges: count(entry.hyperCharges),
+          };
+        })
+        .filter((entry): entry is BrawlToolsPlayerSummaryBrawler => entry !== null);
+      return {
+        tag: normalized,
+        name: str(data.name),
+        trophies: int(data.trophies),
+        highestTrophies: int(data.highestTrophies),
+        totalPrestigeLevel: int(data.totalPrestigeLevel),
+        rankedPoints: int(data.rankedPoints),
+        highestSeasonRankedPoints: int(data.highestSeasonRankedPoints),
+        highestRankedPoints: int(data.highestRankedPoints),
+        seasonHighestTrophies: int(data.seasonHighestTrophies),
+        expLevel: int(data.expLevel),
+        creationYear: int(data.creationYear),
+        playedHours: num(data.playedHours),
+        soloVictories: int(data.soloVictories),
+        duoVictories: int(data.duoVictories),
+        threeVsThreeVictories: int(data['3vs3Victories']),
+        highestWinStreak: int(data.highestWinStreak),
+        masteryPoints: int(data.masteryPoints),
+        recordRank: int(data.recordRank),
+        recordPoints: int(data.recordPoints),
+        isQualifiedFromChampionshipChallenge: flag(data.isQualifiedFromChampionshipChallenge),
+        fameTierName: str(data.fameTierName),
+        famePoints: int(data.famePoints),
+        club,
+        brawlers,
+      };
+    },
+
     fetchPlayerImage(tag, option, battle = null) {
       const normalized = validTag(tag);
       if (normalized === null || !Number.isInteger(option) || option <= 0) return Promise.resolve(null);

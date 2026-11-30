@@ -46,6 +46,10 @@ const mocks = vi.hoisted(() => ({
     handleMeImage: vi.fn(),
     buildMeImageReply: vi.fn(),
   },
+  brawltools: {
+    loadMeBrawlToolsView: vi.fn(),
+    loadMeClassicToolsView: vi.fn(),
+  },
 }));
 
 vi.mock('../config', () => ({ getBotConfig: () => mocks.config }));
@@ -58,6 +62,7 @@ vi.mock('../verification/index', () => mocks.verification);
 vi.mock('./me-live.js', () => mocks.meLive);
 vi.mock('./me-chart.js', () => mocks.meChart);
 vi.mock('./me-image.js', () => mocks.meImage);
+vi.mock('../players/brawltools-enrichment.js', () => mocks.brawltools);
 
 import { handleMe, handleMeAutocomplete, meCommandData } from './player';
 import {
@@ -274,6 +279,13 @@ beforeEach(() => {
       components: [],
     },
   });
+  mocks.brawltools.loadMeBrawlToolsView.mockReset().mockResolvedValue({
+    ranked: null,
+    seasons: null,
+    credited: false,
+  });
+  mocks.brawltools.loadMeClassicToolsView.mockReset().mockResolvedValue({ summary: null });
+  mocks.service.loadPlayerHistory.mockResolvedValue(historyResult(2));
 });
 
 describe('/me command', () => {
