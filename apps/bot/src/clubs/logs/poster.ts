@@ -3,7 +3,6 @@ import { REST, Routes } from 'discord.js';
 import { getBotConfig } from '../../config';
 import { isDefinitiveDiscordRejection } from '../../discord/errors';
 import { cleanTag } from '../../discord/format';
-import { loadBrawlToolsClubLogView } from '../brawltools-enrichment';
 import type { ClubLogPeriod } from '../types';
 import {
   currentClubLogDigestBoundary,
@@ -193,9 +192,9 @@ function digestContent(
 }
 
 /**
- * Scheduled trophy digests prefer per-member deltas from BrawlTools player
- * history so the full roster is shown with real values. When BrawlTools is
- * unavailable, the stored local renderer stays authoritative.
+ * Scheduled trophy digests render only stored official snapshots. Boundary
+ * snapshots keep per-member deltas provable all day; rows without a real
+ * baseline stay unavailable instead of calling BrawlTools on every refresh.
  */
 async function buildScheduledDigestImage(
   page: Awaited<ReturnType<typeof loadClubLogView>>,
@@ -203,28 +202,6 @@ async function buildScheduledDigestImage(
   live = false,
 ): Promise<{ readonly image: Buffer; readonly credited: boolean }> {
   if (page.kind !== 'ok') throw new Error('Club lookup failed');
-  try {
-    const enriched = await loadBrawlToolsClubLogView(page.value, {
-      windowStart: boundary.windowStart,
-      windowEnd: boundary.windowEnd,
-    });
-    if (enriched !== null) {
-      const credited = enriched.enrichedFromBrawlTools === true;
-      const hadLocalDeltas = page.value.rows.some((row) => row.unavailable !== true);
-      const dataSource: 'stored' | 'brawltools' | 'mixed' = !credited
-        ? 'stored'
-        : hadLocalDeltas
-          ? 'mixed'
-          : 'brawltools';
-      const label = DIGEST_LABELS[boundary.period];
-      const image = live
-        ? await buildClubLogDigestImage(enriched, label, 'live', dataSource)
-        : await buildClubLogDigestImage(enriched, label, 'completed', dataSource);
-      return { image, credited };
-    }
-  } catch {
-    // BrawlTools enrichment is fail-open; local rendering remains available.
-  }
   const image = live
     ? await buildClubLogDigestImage(page.value, DIGEST_LABELS[boundary.period], 'live')
     : await buildClubLogDigestImage(page.value, DIGEST_LABELS[boundary.period]);
