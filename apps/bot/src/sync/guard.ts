@@ -27,9 +27,8 @@ export type ManagedSyncOutcome =
 export interface ManagedSyncOptions {
   readonly notifier?: SyncNotifier;
   readonly notifierForGuild?: RunSyncOptions['notifierForGuild'];
-  readonly captureBoundarySnapshots?: boolean;
   readonly run?: (
-    options?: Pick<RunSyncOptions, 'notifier' | 'notifierForGuild' | 'captureBoundarySnapshots'>,
+    options?: Pick<RunSyncOptions, 'notifier' | 'notifierForGuild'>,
   ) => Promise<SyncResult[]>;
 }
 
@@ -92,13 +91,9 @@ export async function runManagedSync(options: ManagedSyncOptions = {}): Promise<
     }
 
     const runner = options.run ?? runSyncForAllGuilds;
-    const runOptions: Pick<
-      RunSyncOptions,
-      'notifier' | 'notifierForGuild' | 'captureBoundarySnapshots'
-    > = {};
+    const runOptions: Pick<RunSyncOptions, 'notifier' | 'notifierForGuild'> = {};
     if (options.notifier !== undefined) runOptions.notifier = options.notifier;
     if (options.notifierForGuild !== undefined) runOptions.notifierForGuild = options.notifierForGuild;
-    if (options.captureBoundarySnapshots === true) runOptions.captureBoundarySnapshots = true;
     const results = await runner(runOptions);
     return { kind: 'ran', results };
   } finally {

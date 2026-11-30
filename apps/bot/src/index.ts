@@ -107,8 +107,8 @@ let instanceLock: SingleInstanceLock | undefined;
 const SHUTDOWN_SYNC_TIMEOUT_MS = 10_000;
 
 /** Start a scheduled sync and remember it so shutdown can drain it. */
-function startTrackedSync(captureBoundarySnapshots = false): void {
-  const run = executeSync(captureBoundarySnapshots);
+function startTrackedSync(): void {
+  const run = executeSync();
   activeSync = run;
   const clear = (): void => {
     if (activeSync === run) activeSync = undefined;
@@ -250,11 +250,10 @@ async function refreshOverviewAfterScheduledSync(guildId: string): Promise<void>
 }
 
 /** Run scheduled sync for all guilds, skipping if a previous batch is running. */
-async function executeSync(captureBoundarySnapshots = false): Promise<void> {
+async function executeSync(): Promise<void> {
   try {
     const outcome = await runManagedSync({
       notifierForGuild: (guildId) => createDiscordNotifier({ guildId }),
-      captureBoundarySnapshots,
     });
     if (outcome.kind === 'overlap') {
       logger.warn('Scheduled sync skipped: a sync run is already in progress');
@@ -325,7 +324,7 @@ function scheduleBoundarySyncAt(now: Date = new Date()): void {
   const targetMs = target.getTime();
   boundarySyncTimer = setTimeout(() => {
     boundarySyncTimer = undefined;
-    startTrackedSync(true);
+    startTrackedSync();
     // Clamp a lead window that is already open, then advance beyond it so one
     // boundary can never reschedule itself in a tight loop.
     scheduleBoundarySyncAt(new Date(Math.max(Date.now(), targetMs) + BOUNDARY_SYNC_LEAD_MS + 1_000));

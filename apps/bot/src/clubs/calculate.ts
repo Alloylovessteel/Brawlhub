@@ -20,17 +20,11 @@ export interface TrophyRange {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /**
- * If trophies had changed before the boundary, a newer snapshot would exist.
- * Therefore the last completed snapshot from the previous 24 hours is still a
- * valid baseline even when the boundary sync itself was missed.
+ * A baseline snapshot must be close to the window boundary. Eight default
+ * 15-minute sync intervals is enough to absorb a brief outage without turning
+ * a week-old snapshot into a fake "today" gain.
  */
-const BASELINE_MAX_AGE_MS = DAY_MS;
-/**
- * A forced boundary snapshot is taken just before the window closes. Unlike a
- * fallback snapshot, it remains the correct baseline for the whole window even
- * when the digest is rendered hours later.
- */
-const BOUNDARY_SNAPSHOT_TOLERANCE_MS = 15 * 60 * 1000;
+const BASELINE_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 
 function finiteNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
@@ -75,29 +69,20 @@ function baselineTrophies(
   snapshots: readonly ClubSnapshot[],
   boundaryMs: number,
 ): number | null {
-  let boundaryBaseline: number | null = null;
-  let boundaryCapturedMs = Number.NEGATIVE_INFINITY;
-  let fallbackBaseline: number | null = null;
-  let fallbackCapturedMs = Number.NEGATIVE_INFINITY;
-
+  let baseline: number | null = null;
   for (const snapshot of snapshots) {
     const capturedMs = Date.parse(snapshot.capturedAt);
-    if (Number.isNaN(capturedMs) || capturedMs > boundaryMs) continue;
+    if (
+      Number.isNaN(capturedMs) ||
+      capturedMs > boundaryMs ||
+      boundaryMs - capturedMs > BASELINE_MAX_AGE_MS
+    ) {
+      continue;
+    }
     const trophies = finiteNumber(snapshot.trophies);
-    if (trophies === null) continue;
-
-    const age = boundaryMs - capturedMs;
-    if (age <= BOUNDARY_SNAPSHOT_TOLERANCE_MS && capturedMs > boundaryCapturedMs) {
-      boundaryBaseline = trophies;
-      boundaryCapturedMs = capturedMs;
-    }
-    if (age <= BASELINE_MAX_AGE_MS && capturedMs > fallbackCapturedMs) {
-      fallbackBaseline = trophies;
-      fallbackCapturedMs = capturedMs;
-    }
+    if (trophies !== null) baseline = trophies;
   }
-
-  return boundaryBaseline ?? fallbackBaseline;
+  return baseline;
 }
 
 function deltaFrom(
@@ -113,11 +98,10 @@ function deltaFrom(
 
 /**
  * Calculate snapshot-backed trophy deltas. A value is returned only when there is
- * a snapshot at or just before the window boundary and a current value inside the
- * window. A snapshot captured within 15 minutes of the boundary is trusted as a
- * true boundary observation even when the digest renders hours later; otherwise
- * a fallback baseline must be no older than 24 hours. Season requires an
- * explicit, valid `BRAWL_SEASON_START_ISO` value.
+ * a recent snapshot at or just before the window boundary and a current value
+ * inside the window. Baselines older than two hours are unknown, so outages and
+ * tracking gaps cannot be reported as a single day's or week's gain. Season
+ * requires an explicit, valid `BRAWL_SEASON_START_ISO` value.
  */
 export function calculateTrophyProgression(input: {
   readonly snapshots: readonly ClubSnapshot[];

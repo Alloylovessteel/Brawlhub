@@ -478,8 +478,6 @@ interface SnapshotWrite {
   raw: unknown;
   capturedAt: string;
   extra: Record<string, unknown>;
-  /** Boundary runs persist a fresh row even when the payload hash is unchanged. */
-  force?: boolean;
 }
 
 type AcquireOutcome =
@@ -1524,7 +1522,7 @@ async function writeSnapshot(
     .maybeSingle();
   requireOk(latestResult.error, `Read latest ${write.table}`);
   const latest = (latestResult.data ?? null) as SnapshotHashRow | null;
-  if (write.force !== true && latest?.payload_hash === write.hash) {
+  if (latest?.payload_hash === write.hash) {
     // A snapshot from a failed/running run must not suppress the identical
     // payload in a later completed run: history only trusts completed runs.
     const runId = latest.sync_run_id;
@@ -1851,8 +1849,6 @@ export interface RunSyncOptions {
   guildId?: string;
   /** Re-run a completed period instead of returning the existing completed result. */
   force?: boolean;
-  /** Persist boundary snapshots even when unchanged, so daily baselines exist. */
-  captureBoundarySnapshots?: boolean;
   /** Testable override for the lock heartbeat interval. */
   lockRenewalIntervalMs?: number;
   /** Stable per-run notification owner; generated when absent. */
@@ -2379,7 +2375,6 @@ export async function runSync(options: RunSyncOptions = {}): Promise<SyncResult>
             raw: club.rawClub,
             capturedAt: nowIso,
             extra: { trophies: club.trophies, member_count: club.memberCount },
-            force: options.captureBoundarySnapshots === true,
           },
           () => assertOwnership(`club snapshot for ${club.row.tag}`),
         );
@@ -2404,7 +2399,6 @@ export async function runSync(options: RunSyncOptions = {}): Promise<SyncResult>
             raw: state.raw,
             capturedAt: nowIso,
             extra: { trophies: state.trophies },
-            force: options.captureBoundarySnapshots === true,
           },
           () => assertOwnership(`player snapshot for ${state.tag}`),
         );

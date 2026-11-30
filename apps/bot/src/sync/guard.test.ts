@@ -33,14 +33,6 @@ describe('runManagedSync', () => {
     expect(run).toHaveBeenCalledOnce();
   });
 
-  it('passes boundary snapshot capture through to the sync pipeline', async () => {
-    const run = vi.fn(async () => [result()]);
-
-    await runManagedSync({ run, captureBoundarySnapshots: true });
-
-    expect(run).toHaveBeenCalledWith({ captureBoundarySnapshots: true });
-  });
-
   it('releases the DB runtime lease after a run', async () => {
     await runManagedSync({ run: vi.fn(async () => [result()]) });
 
