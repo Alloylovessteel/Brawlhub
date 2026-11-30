@@ -206,6 +206,8 @@ export interface ClubLogRow {
   readonly rank: number;
   readonly member: MemberDetail;
   readonly change: number;
+  /** True when the delta could not be calculated and should render as `—`. */
+  readonly unavailable?: boolean;
 }
 
 export interface ClubLogView {

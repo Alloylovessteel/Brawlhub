@@ -248,6 +248,11 @@ export interface BrawlToolsClubLogEntry {
   readonly joined: boolean | null;
 }
 
+export interface BrawlToolsPlayerHistoryPoint {
+  readonly timestamp: number;
+  readonly trophies: number | null;
+}
+
 export interface BrawlToolsChartRange {
   /** `DD.MM.YY` or `DD.MM.YYYY`, as accepted by the BrawlTools chart API. */
   readonly from?: string | null;
@@ -276,6 +281,7 @@ export interface BrawlToolsClient {
   fetchPushStats(tag: string): Promise<readonly BrawlToolsPushEntry[] | null>;
   fetchClubHistory(tag: string, limit?: number): Promise<readonly BrawlToolsClubHistoryPoint[] | null>;
   fetchClubLog(tag: string, limit?: number): Promise<readonly BrawlToolsClubLogEntry[] | null>;
+  fetchPlayerHistory(tag: string, limit?: number): Promise<readonly BrawlToolsPlayerHistoryPoint[] | null>;
   cdnBrawlerPortraitUrl(brawlerId: number | string, variant?: 'borders' | 'borderless' | 'emoji' | 'model'): string | null;
   cdnPlayerIconUrl(iconId: number | string): string | null;
   cdnClubBadgeUrl(badgeId: number | string): string | null;
@@ -602,6 +608,25 @@ export function createBrawlToolsClient(options: BrawlToolsClientOptions = {}): B
           };
         })
         .filter((entry): entry is BrawlToolsClubLogEntry => entry !== null);
+    },
+
+    async fetchPlayerHistory(tag, limit = 200) {
+      const normalized = validTag(tag);
+      if (normalized === null) return null;
+      const data = await getJson(
+        `/players/%23${normalized}/history`,
+        { limit: Math.min(Math.max(Math.trunc(limit), 1), 200) },
+        'player history',
+      );
+      if (!isRecord(data)) return null;
+      return array(data.items)
+        .map((entry): BrawlToolsPlayerHistoryPoint | null => {
+          if (!isRecord(entry)) return null;
+          const timestamp = int(entry.timestamp);
+          if (timestamp === null) return null;
+          return { timestamp, trophies: int(entry.trophies) };
+        })
+        .filter((entry): entry is BrawlToolsPlayerHistoryPoint => entry !== null);
     },
 
     cdnBrawlerPortraitUrl(brawlerId, variant = 'borders') {

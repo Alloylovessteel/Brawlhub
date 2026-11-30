@@ -4,9 +4,10 @@ import {
   type BrawlToolsClubHistoryPoint,
   type BrawlToolsClubLogEntry,
   type BrawlToolsChartRange,
+  type BrawlToolsPlayerHistoryPoint,
 } from '../brawltools/client.js';
-import { escapeMarkdown } from '../discord/format.js';
-import type { ClubLogPeriod, HistoryPeriod } from './types.js';
+import { cleanTag, escapeMarkdown } from '../discord/format.js';
+import type { ClubLogPeriod, ClubLogRow, ClubLogView, HistoryPeriod } from './types.js';
 
 /**
  * Optional BrawlTools JSON enrichment for club commands.
@@ -20,10 +21,18 @@ import type { ClubLogPeriod, HistoryPeriod } from './types.js';
 const BRAWLTOOLS_CREDIT = 'BrawlTools context · stored official BrawlHub snapshots remain authoritative';
 /** BrawlTools chart option 1 is the club trophy chart. */
 const BRAWLTOOLS_CLUB_TROPHY_CHART_OPTION = 1;
+/** Player history is polled roughly every few hours; 200 points covers a week. */
+const BRAWLTOOLS_PLAYER_HISTORY_LIMIT = 200;
+/** Keep per-member enrichment well inside the free tier's request burst limit. */
+const BRAWLTOOLS_MEMBER_CONCURRENCY = 3;
 
 type ClubTools = Pick<
   BrawlToolsClient,
-  'fetchClubHistory' | 'fetchClubLog' | 'fetchClubChart' | 'fetchClubImage'
+  | 'fetchClubHistory'
+  | 'fetchClubLog'
+  | 'fetchClubChart'
+  | 'fetchClubImage'
+  | 'fetchPlayerHistory'
 >;
 
 export interface ClubDigestWindow {
@@ -201,4 +210,110 @@ export async function fetchBrawlToolsClubDigestImage(
     options,
     { from, to },
   );
+}
+
+function playerDelta(
+  history: readonly BrawlToolsPlayerHistoryPoint[],
+  windowStartMs: number,
+  windowEndMs: number,
+): number | null {
+  let baseline: number | null = null;
+  let ending: number | null = null;
+  for (const point of history) {
+    const timestamp = point.timestamp * 1000;
+    if (point.trophies === null) continue;
+    // History is newest-first, so these are the closest points on each side.
+    if (timestamp < windowStartMs && baseline === null) baseline = point.trophies;
+    if (timestamp >= windowStartMs && timestamp <= windowEndMs && ending === null) {
+      ending = point.trophies;
+    }
+  }
+  if (baseline === null || ending === null) return null;
+  return ending - baseline;
+}
+
+async function mapBounded<T, R>(
+  items: readonly T[],
+  limit: number,
+  mapper: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      results[index] = await mapper(items[index]!);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+function rankRows(rows: readonly ClubLogRow[]): ClubLogRow[] {
+  const sorted = [...rows].sort(
+    (left, right) =>
+      Number(left.unavailable === true) - Number(right.unavailable === true) ||
+      right.change - left.change ||
+      left.member.name.localeCompare(right.member.name) ||
+      left.member.tag.localeCompare(right.member.tag),
+  );
+  let currentRank = 0;
+  let previousChange: number | null = null;
+  return sorted.map((row, index) => {
+    if (previousChange === null || row.change !== previousChange) {
+      currentRank = index + 1;
+      previousChange = row.change;
+    }
+    return { ...row, rank: currentRank };
+  });
+}
+
+/**
+ * Build a per-member digest view from BrawlTools player history.
+ *
+ * Every stored roster member is retained. When BrawlTools cannot provide both
+ * ends of a window, that row is marked unavailable and renders as `—` rather
+ * than a fabricated `+0`. A null result means no member had a usable delta.
+ */
+export async function loadBrawlToolsClubLogView(
+  view: ClubLogView,
+  window: ClubDigestWindow,
+  options: ClubEnrichmentOptions = {},
+): Promise<ClubLogView | null> {
+  const startMs = window.windowStart.getTime();
+  const endMs = window.windowEnd.getTime();
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return null;
+  if (view.rows.length === 0) return null;
+  const tools = toolsFor(options);
+
+  const uniqueTags = [...new Set(view.rows.map((row) => cleanTag(row.member.tag)))].filter(
+    (tag) => tag !== '',
+  );
+  const histories = await mapBounded(uniqueTags, BRAWLTOOLS_MEMBER_CONCURRENCY, async (tag) => {
+    try {
+      return await tools.fetchPlayerHistory(tag, BRAWLTOOLS_PLAYER_HISTORY_LIMIT);
+    } catch {
+      return null;
+    }
+  });
+  const historyByTag = new Map<string, readonly BrawlToolsPlayerHistoryPoint[] | null>();
+  uniqueTags.forEach((tag, index) => historyByTag.set(tag, histories[index] ?? null));
+
+  const rows = view.rows.map((row) => {
+    const history = historyByTag.get(cleanTag(row.member.tag)) ?? null;
+    const change = history === null ? null : playerDelta(history, startMs, endMs);
+    return {
+      ...row,
+      change: change ?? 0,
+      unavailable: change === null,
+    };
+  });
+  if (rows.every((row) => row.unavailable === true)) return null;
+
+  return {
+    ...view,
+    rows: rankRows(rows),
+    unavailable: rows.filter((row) => row.unavailable === true).length,
+  };
 }

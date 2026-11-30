@@ -3,7 +3,7 @@ import { REST, Routes } from 'discord.js';
 import { getBotConfig } from '../../config';
 import { isDefinitiveDiscordRejection } from '../../discord/errors';
 import { cleanTag } from '../../discord/format';
-import { fetchBrawlToolsClubDigestImage } from '../brawltools-enrichment';
+import { loadBrawlToolsClubLogView } from '../brawltools-enrichment';
 import type { ClubLogPeriod } from '../types';
 import {
   currentClubLogDigestBoundary,
@@ -173,25 +173,31 @@ function digestContent(
 }
 
 /**
- * Scheduled trophy digests prefer a BrawlTools PNG for the exact window. When
- * BrawlTools is unavailable, the stored local renderer stays authoritative.
+ * Scheduled trophy digests prefer per-member deltas from BrawlTools player
+ * history so the full roster is shown with real values. When BrawlTools is
+ * unavailable, the stored local renderer stays authoritative.
  */
 async function buildScheduledDigestImage(
-  tag: string,
   page: Awaited<ReturnType<typeof loadClubLogView>>,
   boundary: ClubLogDigestBoundary,
   live = false,
 ): Promise<{ readonly image: Buffer; readonly credited: boolean }> {
+  if (page.kind !== 'ok') throw new Error('Club lookup failed');
   try {
-    const image = await fetchBrawlToolsClubDigestImage(tag, {
+    const enriched = await loadBrawlToolsClubLogView(page.value, {
       windowStart: boundary.windowStart,
       windowEnd: boundary.windowEnd,
     });
-    if (image !== null) return { image, credited: true };
+    if (enriched !== null) {
+      const label = DIGEST_LABELS[boundary.period];
+      const image = live
+        ? await buildClubLogDigestImage(enriched, label, 'live', 'brawltools')
+        : await buildClubLogDigestImage(enriched, label, 'completed', 'brawltools');
+      return { image, credited: true };
+    }
   } catch {
     // BrawlTools enrichment is fail-open; local rendering remains available.
   }
-  if (page.kind !== 'ok') throw new Error('Club lookup failed');
   const image = live
     ? await buildClubLogDigestImage(page.value, DIGEST_LABELS[boundary.period], 'live')
     : await buildClubLogDigestImage(page.value, DIGEST_LABELS[boundary.period]);
@@ -365,7 +371,7 @@ export async function refreshTodayClubLogDigest(
         now: liveBoundary.windowEnd,
         asOf: liveBoundary.windowEnd,
       });
-      const rendered = await buildScheduledDigestImage(log.clubTag, page, liveBoundary, true);
+      const rendered = await buildScheduledDigestImage(page, liveBoundary, true);
       image = rendered.image;
       credited = rendered.credited;
     } catch (error) {
@@ -562,7 +568,7 @@ export async function runClubLogDigests(now: Date = new Date()): Promise<void> {
               ? { seasonStartIso: boundary.windowStart.toISOString() }
               : {}),
           });
-          const rendered = await buildScheduledDigestImage(log.clubTag, page, boundary);
+          const rendered = await buildScheduledDigestImage(page, boundary);
           const image = rendered.image;
           credited = rendered.credited;
           if (!(await advanceClubLogDigestClaim(guildId, claim.claimId, key, 'loading', 'sending'))) {

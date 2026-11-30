@@ -125,14 +125,16 @@ function rowMarkup(row: ClubLogView['rows'][number], y: number): string {
   const tag = clean(`#${row.member.tag}`, 14);
   const role = clean(roleLabel(row.member.role), 18);
   const trophies = formatInteger(row.member.trophies);
-  const change = formatDelta(row.change);
+  const unavailable = row.unavailable === true;
+  const change = unavailable ? '—' : formatDelta(row.change);
+  const changeColor = unavailable ? '#8e88bd' : deltaColor(row.change);
   return `<rect x="60" y="${y}" width="1080" height="38" rx="12" fill="#ffffff" fill-opacity="0.045"/>
     <text x="80" y="${y + 25}" font-size="17" font-weight="700" fill="#8f82ff">${row.rank}</text>
     <text x="122" y="${y + 25}" font-size="17" font-weight="700" fill="#f7f6ff">${name}</text>
     <text x="470" y="${y + 25}" font-size="15" fill="#aaa5d6">${tag}</text>
     <text x="650" y="${y + 25}" font-size="15" fill="#cfc9ff">${role}</text>
     <text x="900" y="${y + 25}" font-size="15" fill="#aaa5d6">${trophies}</text>
-    <text x="1110" y="${y + 25}" text-anchor="end" font-size="18" font-weight="700" fill="${deltaColor(row.change)}">${change}</text>`;
+    <text x="1110" y="${y + 25}" text-anchor="end" font-size="18" font-weight="700" fill="${changeColor}">${change}</text>`;
 }
 
 function eventMarkup(event: ClubLogEvent, y: number): string {
@@ -242,8 +244,10 @@ export async function buildClubLogDigestImage(
   view: ClubLogView,
   labelOverride?: string,
   mode: 'completed' | 'live' = 'completed',
+  dataSource: 'stored' | 'brawltools' = 'stored',
 ): Promise<Buffer> {
   const periodLabel = labelOverride ?? CLUB_LOG_PERIOD_LABELS[view.period];
+  const fromBrawlTools = dataSource === 'brawltools';
   const rows = view.rows.slice(0, MAX_ROWS);
   const rowsTop = 308;
   const footerY = rowsTop + Math.max(rows.length, 1) * ROW_HEIGHT + 48;
@@ -258,7 +262,7 @@ export async function buildClubLogDigestImage(
   const clubName = clean(view.club.name, 34, 'Unnamed club');
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${height}" viewBox="0 0 ${WIDTH} ${height}">
   ${frame(height)}
-  ${header('BRAWLHUB • CLUB LOGS', 'TROPHY DIGEST')}
+  ${header('BRAWLHUB • CLUB LOGS', fromBrawlTools ? 'BT PLAYER HISTORY' : 'TROPHY DIGEST')}
   ${clubHeading(view.club.tag, view.club.name, `Trophy Progression / ${periodLabel}`)}
   ${stat(60, 'Period', periodLabel, '#8f82ff')}
   ${stat(338, 'Members in page', String(rows.length), '#46d6ff')}
@@ -266,9 +270,9 @@ export async function buildClubLogDigestImage(
   ${stat(894, 'Synced', formatDate(view.latestSyncAt), '#7de2a0')}
   <rect x="42" y="250" width="1116" height="${height - 300}" rx="30" fill="url(#panel)" stroke="#ffffff" stroke-opacity="0.12"/>
   <text x="60" y="${rowsTop - 18}" font-size="15" font-weight="700" letter-spacing="1.7" fill="#aaa5d6">TROPHY PROGRESSION • ${escapeXml(periodLabel.toUpperCase())}</text>
-  <text x="1116" y="${rowsTop - 18}" text-anchor="end" font-size="13" fill="#8e88bd">${view.unavailable} SHOWN AS 0</text>
+  <text x="1116" y="${rowsTop - 18}" text-anchor="end" font-size="13" fill="#8e88bd">${view.unavailable} ${fromBrawlTools ? 'UNAVAILABLE' : 'SHOWN AS 0'}</text>
   ${rowsMarkup}
-  <text x="42" y="${footerY}" font-size="13" fill="#8e88bd">${mode === 'live' ? 'Current UTC day' : 'Completed window'} • official Brawl Stars sync history • stored, not live • missing baselines are shown as 0</text>
+  <text x="42" y="${footerY}" font-size="13" fill="#8e88bd">${mode === 'live' ? 'Current UTC day' : 'Completed window'} • ${fromBrawlTools ? 'BrawlTools player history • per-member deltas credited in the post' : 'official Brawl Stars sync history • stored, not live • missing baselines are shown as 0'}</text>
   <text x="1158" y="${footerY}" text-anchor="end" font-size="13" fill="#8e88bd">Made for ${clubName}</text>
 </svg>`;
 

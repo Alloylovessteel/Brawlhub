@@ -30,7 +30,7 @@ const mocks = vi.hoisted(() => ({
   digest: { currentClubLogDigestBoundary: vi.fn(), dueClubLogDigests: vi.fn() },
   pageView: { loadClubLogView: vi.fn() },
   image: { buildClubLogEventImage: vi.fn(), buildClubLogDigestImage: vi.fn() },
-  brawltools: { fetchBrawlToolsClubDigestImage: vi.fn() },
+  brawltools: { loadBrawlToolsClubLogView: vi.fn() },
 }));
 
 vi.mock('discord.js', async (importOriginal) => {
@@ -222,8 +222,8 @@ beforeEach(() => {
   mocks.image.buildClubLogEventImage.mockResolvedValue(Buffer.from('fake-event-png'));
   mocks.image.buildClubLogDigestImage.mockReset();
   mocks.image.buildClubLogDigestImage.mockResolvedValue(Buffer.from('fake-digest-png'));
-  mocks.brawltools.fetchBrawlToolsClubDigestImage.mockReset();
-  mocks.brawltools.fetchBrawlToolsClubDigestImage.mockResolvedValue(null);
+  mocks.brawltools.loadBrawlToolsClubLogView.mockReset();
+  mocks.brawltools.loadBrawlToolsClubLogView.mockResolvedValue(null);
 });
 
 afterEach(() => {
@@ -384,27 +384,34 @@ describe('runClubLogDigests', () => {
     ]);
   });
 
-  it('posts a credited BrawlTools PNG for a scheduled digest when available', async () => {
-    mocks.brawltools.fetchBrawlToolsClubDigestImage.mockResolvedValue(Buffer.from('bt-png'));
+  it('posts a credited per-member BrawlTools PNG for a scheduled digest when available', async () => {
+    const enriched = view();
+    mocks.brawltools.loadBrawlToolsClubLogView.mockResolvedValue(enriched);
+    mocks.image.buildClubLogDigestImage.mockResolvedValue(Buffer.from('bt-member-png'));
 
     await runClubLogDigests(NOV_22);
 
-    expect(mocks.brawltools.fetchBrawlToolsClubDigestImage).toHaveBeenCalledWith('ALPHA', {
+    expect(mocks.brawltools.loadBrawlToolsClubLogView).toHaveBeenCalledWith(view(), {
       windowStart: new Date('2026-11-21T00:00:00.000Z'),
       windowEnd: new Date('2026-11-21T23:59:59.999Z'),
     });
-    expect(mocks.image.buildClubLogDigestImage).not.toHaveBeenCalled();
+    expect(mocks.image.buildClubLogDigestImage).toHaveBeenCalledWith(
+      enriched,
+      'Daily',
+      'completed',
+      'brawltools',
+    );
     const [, request] = mocks.post.mock.calls[0] as [string, Record<string, unknown>];
     const body = request['body'] as Record<string, unknown>;
     expect(body['content']).toBe(
       'Alpha • Club Log / Trophy Progression / Daily — Nov 21 (UTC) • Image by BrawlTools',
     );
     const files = request['files'] as Array<Record<string, unknown>>;
-    expect(files[0]?.['data']).toEqual(Buffer.from('bt-png'));
+    expect(files[0]?.['data']).toEqual(Buffer.from('bt-member-png'));
   });
 
   it('falls back to the local digest PNG when BrawlTools throws', async () => {
-    mocks.brawltools.fetchBrawlToolsClubDigestImage.mockRejectedValue(new Error('rate limited'));
+    mocks.brawltools.loadBrawlToolsClubLogView.mockRejectedValue(new Error('rate limited'));
 
     await runClubLogDigests(NOV_22);
 
@@ -664,23 +671,30 @@ describe('refreshTodayClubLogDigest', () => {
     expect(mocks.logger.warn).not.toHaveBeenCalled();
   });
 
-  it('uses a credited BrawlTools PNG for the live daily refresh when available', async () => {
-    mocks.brawltools.fetchBrawlToolsClubDigestImage.mockResolvedValue(Buffer.from('bt-live-png'));
+  it('uses a credited per-member BrawlTools PNG for the live daily refresh when available', async () => {
+    const enriched = view();
+    mocks.brawltools.loadBrawlToolsClubLogView.mockResolvedValue(enriched);
+    mocks.image.buildClubLogDigestImage.mockResolvedValue(Buffer.from('bt-live-member-png'));
 
     await refreshTodayClubLogDigest(GUILD_ID, NOV_22);
 
-    expect(mocks.brawltools.fetchBrawlToolsClubDigestImage).toHaveBeenCalledWith('ALPHA', {
+    expect(mocks.brawltools.loadBrawlToolsClubLogView).toHaveBeenCalledWith(view(), {
       windowStart: liveBoundary(NOV_22).windowStart,
       windowEnd: NOV_22,
     });
-    expect(mocks.image.buildClubLogDigestImage).not.toHaveBeenCalled();
+    expect(mocks.image.buildClubLogDigestImage).toHaveBeenCalledWith(
+      enriched,
+      'Daily',
+      'live',
+      'brawltools',
+    );
     const [, request] = mocks.patch.mock.calls[0] as [string, Record<string, unknown>];
     const body = request['body'] as Record<string, unknown>;
     expect(body['content']).toBe(
       'Alpha • Club Log / Trophy Progression / Daily / current UTC day — Nov 22 (UTC) • Image by BrawlTools',
     );
     const files = request['files'] as Array<Record<string, unknown>>;
-    expect(files[0]?.['data']).toEqual(Buffer.from('bt-live-png'));
+    expect(files[0]?.['data']).toEqual(Buffer.from('bt-live-member-png'));
   });
 
   it('stages a refresh claim and only rekeys after Discord accepts the edit', async () => {

@@ -3,9 +3,11 @@ import {
   fetchBrawlToolsClubChart,
   fetchBrawlToolsClubDigestImage,
   fetchBrawlToolsClubImage,
+  loadBrawlToolsClubLogView,
   loadClubHistoryContext,
   loadClubLogContext,
 } from './brawltools-enrichment.js';
+import type { ClubLogView } from './types.js';
 
 const NOW = new Date('2026-11-30T12:00:00.000Z');
 const DAY = Math.floor(NOW.getTime() / 1000 / 86_400) * 86_400;
@@ -16,6 +18,7 @@ function tools(overrides: Record<string, unknown> = {}) {
     fetchClubLog: vi.fn(async () => null),
     fetchClubChart: vi.fn(async () => null),
     fetchClubImage: vi.fn(async () => null),
+    fetchPlayerHistory: vi.fn(async () => null),
     ...overrides,
   };
 }
@@ -127,5 +130,118 @@ describe('club BrawlTools enrichment', () => {
       from: '23.11.2026',
       to: '29.11.2026',
     });
+  });
+
+  it('keeps every roster member and marks missing BrawlTools deltas unavailable', async () => {
+    const start = Date.parse('2026-11-23T00:00:00.000Z') / 1000;
+    const end = Date.parse('2026-11-29T23:59:59.999Z') / 1000;
+    const client = tools({
+      fetchPlayerHistory: vi.fn(async (tag: string) =>
+        tag === 'AAA'
+          ? [
+              { timestamp: end - 60, trophies: 51_950 },
+              { timestamp: start + 60, trophies: 52_000 },
+              { timestamp: start - 60, trophies: 52_000 },
+            ]
+          : null,
+      ),
+    });
+    const view: ClubLogView = {
+      club: {
+        id: 'club-id',
+        tag: '2QQ2VP2R9',
+        name: 'Kuromi Gang',
+        description: null,
+        trophies: null,
+        requiredTrophies: null,
+        memberCount: 2,
+        lastSyncedAt: null,
+      },
+      period: 'week',
+      rows: [
+        {
+          rank: 1,
+          member: {
+            tag: 'AAA',
+            name: 'Alpha',
+            trophies: 52_250,
+            role: 'member',
+            playerId: null,
+            highestTrophies: null,
+          },
+          change: 0,
+        },
+        {
+          rank: 2,
+          member: {
+            tag: 'BBB',
+            name: 'Beta',
+            trophies: 40_000,
+            role: 'senior',
+            playerId: null,
+            highestTrophies: null,
+          },
+          change: 0,
+        },
+      ],
+      unavailable: 2,
+      latestSnapshotAt: null,
+      latestSyncAt: null,
+    };
+
+    const enriched = await loadBrawlToolsClubLogView(view, {
+      windowStart: new Date(start * 1000),
+      windowEnd: new Date(Math.floor(end) * 1000),
+    }, { tools: client });
+
+    expect(client.fetchPlayerHistory).toHaveBeenCalledWith('AAA', 200);
+    expect(client.fetchPlayerHistory).toHaveBeenCalledWith('BBB', 200);
+    expect(enriched).not.toBeNull();
+    expect(enriched!.rows).toHaveLength(2);
+    expect(enriched!.rows.map((row) => row.member.tag)).toEqual(['AAA', 'BBB']);
+    expect(enriched!.rows[0]?.change).toBe(-50);
+    expect(enriched!.rows[0]?.rank).toBe(1);
+    expect(enriched!.rows[1]?.unavailable).toBe(true);
+    expect(enriched!.unavailable).toBe(1);
+  });
+
+  it('returns null when no member has a usable BrawlTools delta', async () => {
+    const view: ClubLogView = {
+      club: {
+        id: 'club-id',
+        tag: '2QQ2VP2R9',
+        name: 'Kuromi Gang',
+        description: null,
+        trophies: null,
+        requiredTrophies: null,
+        memberCount: 1,
+        lastSyncedAt: null,
+      },
+      period: 'week',
+      rows: [
+        {
+          rank: 1,
+          member: {
+            tag: 'AAA',
+            name: 'Alpha',
+            trophies: 52_250,
+            role: 'member',
+            playerId: null,
+            highestTrophies: null,
+          },
+          change: 0,
+        },
+      ],
+      unavailable: 1,
+      latestSnapshotAt: null,
+      latestSyncAt: null,
+    };
+
+    await expect(
+      loadBrawlToolsClubLogView(view, {
+        windowStart: new Date('2026-11-23T00:00:00.000Z'),
+        windowEnd: new Date('2026-11-29T23:59:59.999Z'),
+      }, { tools: tools() }),
+    ).resolves.toBeNull();
   });
 });
