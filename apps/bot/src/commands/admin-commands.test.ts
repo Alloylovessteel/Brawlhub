@@ -71,6 +71,7 @@ const mocks = vi.hoisted(() => {
     },
     clubLogs: {
       refreshTodayClubLogDigest: vi.fn(),
+      runClubLogsPost: vi.fn(),
     },
     rateLimit: {
       checkBotRateLimit: vi.fn(),
@@ -342,6 +343,8 @@ beforeEach(() => {
   mocks.overview.refreshOverviewNow.mockResolvedValue({ posted: true, messageId: 'overview-1' });
   mocks.clubLogs.refreshTodayClubLogDigest.mockReset();
   mocks.clubLogs.refreshTodayClubLogDigest.mockResolvedValue(undefined);
+  mocks.clubLogs.runClubLogsPost.mockReset();
+  mocks.clubLogs.runClubLogsPost.mockResolvedValue(undefined);
 
   mocks.rateLimit.checkBotRateLimit.mockReset();
   mocks.rateLimit.checkBotRateLimit.mockReturnValue({ allowed: true, retryAfterSeconds: 0 });
@@ -549,6 +552,7 @@ describe('/sync', () => {
     expect(mocks.embeds.buildSyncResultEmbed).toHaveBeenCalledWith(failed, syncRun());
     expect(mocks.overview.refreshOverviewNow).not.toHaveBeenCalled();
     expect(mocks.clubLogs.refreshTodayClubLogDigest).not.toHaveBeenCalled();
+    expect(mocks.clubLogs.runClubLogsPost).not.toHaveBeenCalled();
     expect(payload(interaction, 'editReply').embeds).toEqual([{ kind: 'sync-result' }]);
   });
 
@@ -562,6 +566,7 @@ describe('/sync', () => {
       iconUrl: 'https://example.test/icon.png',
     });
     expect(mocks.clubLogs.refreshTodayClubLogDigest).toHaveBeenCalledWith(GUILD_ID);
+    expect(mocks.clubLogs.runClubLogsPost).toHaveBeenCalledWith([GUILD_ID]);
     expect(payload(interaction, 'editReply').embeds).toEqual([{ kind: 'sync-result' }]);
   });
 
@@ -576,6 +581,7 @@ describe('/sync', () => {
 
     expect(mocks.overview.refreshOverviewNow).toHaveBeenCalledOnce();
     expect(mocks.clubLogs.refreshTodayClubLogDigest).toHaveBeenCalledWith(GUILD_ID);
+    expect(mocks.clubLogs.runClubLogsPost).toHaveBeenCalledWith([GUILD_ID]);
     expect(payload(interaction, 'editReply').embeds).toEqual([{ kind: 'sync-result' }]);
   });
 
@@ -586,6 +592,7 @@ describe('/sync', () => {
     await handleSync(interaction);
 
     expect(mocks.clubLogs.refreshTodayClubLogDigest).toHaveBeenCalledWith(GUILD_ID);
+    expect(mocks.clubLogs.runClubLogsPost).toHaveBeenCalledWith([GUILD_ID]);
     expect(payload(interaction, 'editReply').embeds).toEqual([{ kind: 'sync-result' }]);
   });
 

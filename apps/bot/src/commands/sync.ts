@@ -4,7 +4,7 @@ import { getBotConfig } from '../config';
 import { buildSyncResultEmbed } from '../admin/embed';
 import { replyAdminError } from '../admin/errors';
 import { refreshOverviewNow } from '../clubs/overview/service';
-import { refreshTodayClubLogDigest } from '../clubs/logs/poster';
+import { refreshTodayClubLogDigest, runClubLogsPost } from '../clubs/logs/poster';
 import {
   loadSyncRun,
   recordSyncRunAudit,
@@ -73,6 +73,20 @@ async function refreshDailyClubLogAfterSync(result: SyncResult, guildId: string)
     logger.warn('Could not refresh daily club log after manual sync', {
       guildId,
       error: error instanceof Error ? error.message : 'unknown error',
+    });
+  }
+}
+
+/** Post newly detected membership/role changes without waiting for the next poll. */
+async function refreshClubLogEventsAfterSync(result: SyncResult, guildId: string): Promise<void> {
+  if (result.status !== 'completed' && result.status !== 'skipped') return;
+  try {
+    await runClubLogsPost([guildId]);
+  } catch (error) {
+    // The regular event poll will retry; never fail a sync over a follow-up post.
+    logger.warn('Could not refresh club log events after manual sync', {
+      guildId,
+      error: error instanceof Error ? error.name : 'unknown error',
     });
   }
 }
@@ -171,6 +185,7 @@ export async function handleSync(
     const followUps = [
       refreshOverviewAfterSync(interaction, result),
       refreshDailyClubLogAfterSync(result, interaction.guildId),
+      refreshClubLogEventsAfterSync(result, interaction.guildId),
       postOperatorNotice(result),
     ];
     const run = result.syncRunId === '' ? null : await loadSyncRun(result.syncRunId);

@@ -241,6 +241,35 @@ describe('runClubLogsPost', () => {
     expect(mocks.post).not.toHaveBeenCalled();
   });
 
+  it('limits event posts to the requested guilds', async () => {
+    mocks.service.readClubLogGuildIds.mockResolvedValue([GUILD_ID, '999999999999999999']);
+
+    await runClubLogsPost([GUILD_ID]);
+
+    expect(mocks.service.loadUndeliveredClubLogEvents).toHaveBeenCalledOnce();
+    expect(mocks.service.loadUndeliveredClubLogEvents).toHaveBeenCalledWith(GUILD_ID);
+  });
+
+  it('ignores an overlapping event poll', async () => {
+    let releaseFirstPoll!: (groups: ClubLogGroup[]) => void;
+    mocks.service.loadUndeliveredClubLogEvents.mockImplementationOnce(
+      () =>
+        new Promise<ClubLogGroup[]>((resolve) => {
+          releaseFirstPoll = resolve;
+        }),
+    );
+
+    const first = runClubLogsPost();
+    await vi.waitFor(() => expect(mocks.service.loadUndeliveredClubLogEvents).toHaveBeenCalledOnce());
+    await runClubLogsPost();
+
+    expect(mocks.post).not.toHaveBeenCalled();
+
+    releaseFirstPoll([group()]);
+    await first;
+    expect(mocks.post).toHaveBeenCalledOnce();
+  });
+
   it('posts one Members & Roles PNG and records the legacy today delivery', async () => {
     await runClubLogsPost();
 

@@ -90,23 +90,43 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
-/** Post one changes-only image per subscribed club when new events exist. */
-export async function runClubLogsPost(): Promise<void> {
+let eventPollRunning = false;
+
+/**
+ * Post one changes-only image per subscribed club when new events exist.
+ * The guard prevents a manual sync follow-up from overlapping the scheduled
+ * poll and posting the same ledger rows twice before either write lands.
+ */
+export async function runClubLogsPost(guildIds?: readonly string[]): Promise<void> {
+  if (eventPollRunning) return;
+  eventPollRunning = true;
+  try {
+    await postClubLogEvents(guildIds);
+  } finally {
+    eventPollRunning = false;
+  }
+}
+
+async function postClubLogEvents(guildIds?: readonly string[]): Promise<void> {
   const token = getBotConfig().token;
   if (token === undefined) return;
 
-  let guildIds: string[];
+  let targetGuildIds: string[];
   try {
-    guildIds = await readClubLogGuildIds();
+    const configuredGuildIds = await readClubLogGuildIds();
+    targetGuildIds =
+      guildIds === undefined
+        ? configuredGuildIds
+        : configuredGuildIds.filter((guildId) => guildIds.includes(guildId));
   } catch (error) {
     logger.error('Club logs could not read guild targets', { error: safeError(error, token) });
     return;
   }
-  if (guildIds.length === 0) return;
+  if (targetGuildIds.length === 0) return;
 
   const rest = new REST({ version: '10' }).setToken(token);
 
-  for (const guildId of guildIds) {
+  for (const guildId of targetGuildIds) {
     try {
       const groups = await loadUndeliveredClubLogEvents(guildId);
       await mapWithConcurrency(groups, POST_CONCURRENCY, async ({ log, events, capacity }) => {
