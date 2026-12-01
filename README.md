@@ -306,7 +306,7 @@ Owners and administrators can also run the same engine from `/dashboard/admin`; 
 1. Set all required environment variables in the hosting platform. Keep `SUPABASE_SERVICE_ROLE_KEY`, `DATABASE_URL`, `BRAWL_STARS_API_KEY`, `SYNC_SECRET`, `DISCORD_TOKEN` and `DISCORD_CLIENT_SECRET` server-only.
 2. Add the production OAuth callback URL, for example `https://example.com/api/auth/callback`, to Supabase Auth and Discord.
 3. Set `NEXT_PUBLIC_APP_URL` to the production origin and `NODE_ENV=production` so Supabase session cookies use `Secure`.
-4. Run `npm ci`, then `npm run db:migrate`, then `npm run build`.
+4. Run `npm ci` (the committed `.npmrc` keeps devDependencies installed, which the bot needs for `tsx` and typechecking), then `npm run db:migrate`, then `npm run build`.
 5. Start with `npm start`. Run the bot separately with `npm run bot:start` if automated scheduling/notifications are required.
 6. Run `npm run verify:secrets` and `npm run verify:rls` after deployment where the environment permits.
 

@@ -225,6 +225,7 @@ The response is JSON containing `status` (`ok` when all checks pass, otherwise `
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
 | `Node version` / engine warnings | Node older than 20.11 | Install Node >= 20.11 and re-run `npm install`. |
+| `Cannot find type definition file for 'node'` (TS2688) or `tsx: not found` | Dependencies were installed with `NODE_ENV=production` or `--omit=dev`, so devDependencies were skipped | Run `npm ci` from the repository root; the committed `.npmrc` forces `include=dev`. Do not use `npm ci --omit=dev` for this project. |
 | Migration fails to connect | Wrong `DATABASE_URL` | Check the direct Postgres connection string and network access; re-run `npm run db:migrate`. |
 | `Checksum mismatch for 0051_report_delivery_bounds_and_pages` | Database recorded the temporarily edited `0051` from commit `9e26703` | Back up, run `npm run db:repair-checksum` (dry run), then `npm run db:repair-checksum -- --apply` after its schema checks pass. Then run `db:status` and `db:migrate`. See [supabase/README.md](../supabase/README.md#0051-checksum-history--one-time-repair). Never use `db:baseline`. |
 | Supabase reads return empty or 401 | Wrong anon key, or RLS blocking rows | Verify `SUPABASE_URL`/`SUPABASE_ANON_KEY` and the user's club mapping/RLS policies. Do not "fix" by using the service-role key in the browser. |
