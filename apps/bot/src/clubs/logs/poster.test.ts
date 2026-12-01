@@ -31,6 +31,10 @@ const mocks = vi.hoisted(() => ({
   pageView: { loadClubLogView: vi.fn() },
   image: { buildClubLogEventImage: vi.fn(), buildClubLogDigestImage: vi.fn() },
   brawltools: { loadBrawlToolsClubLogView: vi.fn() },
+  brawltoolsRefresh: {
+    shouldRefreshBrawlToolsLive: vi.fn(),
+    recordBrawlToolsLiveResult: vi.fn(),
+  },
 }));
 
 vi.mock('discord.js', async (importOriginal) => {
@@ -62,6 +66,7 @@ vi.mock('./digest', () => mocks.digest);
 vi.mock('./page-view', () => mocks.pageView);
 vi.mock('./image', () => mocks.image);
 vi.mock('../brawltools-enrichment', () => mocks.brawltools);
+vi.mock('./brawltools-refresh', () => mocks.brawltoolsRefresh);
 
 import {
   refreshTodayClubLogDigest,
@@ -128,6 +133,26 @@ function view(period: ClubLogPeriod = 'today'): ClubLogView {
     unavailable: 0,
     latestSnapshotAt: '2026-11-20T12:00:00.000Z',
     latestSyncAt: '2026-11-20T12:01:00.000Z',
+  };
+}
+
+function viewWithMissingRow(): ClubLogView {
+  return {
+    ...view(),
+    rows: [{
+      rank: 1,
+      member: {
+        tag: '#PLAYER',
+        name: 'Player',
+        trophies: 0,
+        role: null,
+        playerId: null,
+        highestTrophies: 0,
+      },
+      change: 0,
+      unavailable: true,
+    }],
+    unavailable: 1,
   };
 }
 
@@ -224,6 +249,10 @@ beforeEach(() => {
   mocks.image.buildClubLogDigestImage.mockResolvedValue(Buffer.from('fake-digest-png'));
   mocks.brawltools.loadBrawlToolsClubLogView.mockReset();
   mocks.brawltools.loadBrawlToolsClubLogView.mockResolvedValue(null);
+  mocks.brawltoolsRefresh.shouldRefreshBrawlToolsLive.mockReset();
+  mocks.brawltoolsRefresh.shouldRefreshBrawlToolsLive.mockResolvedValue(true);
+  mocks.brawltoolsRefresh.recordBrawlToolsLiveResult.mockReset();
+  mocks.brawltoolsRefresh.recordBrawlToolsLiveResult.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -437,6 +466,16 @@ describe('runClubLogDigests', () => {
     );
     const files = request['files'] as Array<Record<string, unknown>>;
     expect(files[0]?.['data']).toEqual(Buffer.from('bt-member-png'));
+  });
+
+  it('does not throttle enrichment of completed digest windows', async () => {
+    mocks.brawltoolsRefresh.shouldRefreshBrawlToolsLive.mockResolvedValue(false);
+
+    await runClubLogDigests(NOV_22);
+
+    expect(mocks.brawltoolsRefresh.shouldRefreshBrawlToolsLive).not.toHaveBeenCalled();
+    expect(mocks.brawltoolsRefresh.recordBrawlToolsLiveResult).not.toHaveBeenCalled();
+    expect(mocks.brawltools.loadBrawlToolsClubLogView).toHaveBeenCalledOnce();
   });
 
   it('falls back to the local digest PNG when BrawlTools throws', async () => {
@@ -724,6 +763,57 @@ describe('refreshTodayClubLogDigest', () => {
     );
     const files = request['files'] as Array<Record<string, unknown>>;
     expect(files[0]?.['data']).toEqual(Buffer.from('bt-live-member-png'));
+  });
+
+  it('throttles live BrawlTools enrichment and renders the official local view', async () => {
+    mocks.brawltoolsRefresh.shouldRefreshBrawlToolsLive.mockResolvedValue(false);
+
+    await refreshTodayClubLogDigest(GUILD_ID, NOV_22);
+
+    expect(mocks.brawltoolsRefresh.shouldRefreshBrawlToolsLive).toHaveBeenCalledWith('ALPHA');
+    expect(mocks.brawltools.loadBrawlToolsClubLogView).not.toHaveBeenCalled();
+    expect(mocks.brawltoolsRefresh.recordBrawlToolsLiveResult).not.toHaveBeenCalled();
+    expect(mocks.image.buildClubLogDigestImage).toHaveBeenCalledWith(view(), 'Daily', 'live');
+    const [, request] = mocks.patch.mock.calls[0] as [string, Record<string, unknown>];
+    const body = request['body'] as Record<string, unknown>;
+    expect(body['content']).toBe(
+      'Alpha • Club Log / Trophy Progression / Daily / current UTC day — Nov 22 (UTC)',
+    );
+  });
+
+  it('records a successful live lookup so the club gets the long cooldown', async () => {
+    mocks.pageView.loadClubLogView.mockResolvedValue({ kind: 'ok', value: viewWithMissingRow() });
+    mocks.brawltools.loadBrawlToolsClubLogView.mockResolvedValue({
+      ...viewWithMissingRow(),
+      enrichedFromBrawlTools: true,
+    });
+
+    await refreshTodayClubLogDigest(GUILD_ID, NOV_22);
+
+    expect(mocks.brawltoolsRefresh.recordBrawlToolsLiveResult).toHaveBeenCalledWith(
+      'ALPHA',
+      'success',
+    );
+  });
+
+  it('records a failed live lookup so only the short retry cooldown applies', async () => {
+    mocks.pageView.loadClubLogView.mockResolvedValue({ kind: 'ok', value: viewWithMissingRow() });
+    mocks.brawltools.loadBrawlToolsClubLogView.mockRejectedValue(new Error('rate limited'));
+
+    await refreshTodayClubLogDigest(GUILD_ID, NOV_22);
+
+    expect(mocks.brawltoolsRefresh.recordBrawlToolsLiveResult).toHaveBeenCalledWith(
+      'ALPHA',
+      'failure',
+    );
+    expect(mocks.logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('does not record an attempt when every local delta is already known', async () => {
+    await refreshTodayClubLogDigest(GUILD_ID, NOV_22);
+
+    expect(mocks.brawltoolsRefresh.shouldRefreshBrawlToolsLive).toHaveBeenCalledWith('ALPHA');
+    expect(mocks.brawltoolsRefresh.recordBrawlToolsLiveResult).not.toHaveBeenCalled();
   });
 
   it('stages a refresh claim and only rekeys after Discord accepts the edit', async () => {

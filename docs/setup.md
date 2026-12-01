@@ -38,6 +38,8 @@ Variables (from `.env.example`):
 | BrawlTools | `BRAWLTOOLS_CDN_BASE_URL` | Optional secondary static-asset CDN base URL (default `https://cdn.brawltools.net`). |
 | BrawlTools | `BRAWLTOOLS_TIMEOUT_MS` | Optional per-request timeout in ms (default `8000`, clamped to `1`–`60000`). |
 | BrawlTools | `BRAWLTOOLS_IMAGE_CACHE_TTL_MS` | Optional in-process cache TTL for successful images in ms (default `120000`, clamped to `0`–`600000`; `0` disables). |
+| BrawlTools | `BRAWLTOOLS_REFRESH_MINUTES` | Minimum minutes between **successful** BrawlTools lookups for one club's live trophy digest (default `240`, clamped to `1`–`1440`). Official sync and stored snapshots keep running every `SYNC_INTERVAL_MINUTES`; this only throttles optional gap-fill for rows the local history cannot prove. Persisted in `brawltools_refresh_markers` (migration `0068`). Completed daily/weekly/season digests still enrich once per window. |
+| BrawlTools | `BRAWLTOOLS_RETRY_MINUTES` | Minimum minutes before retrying a failed or rate-limited live-digest lookup (default `15`, clamped to `1`–`1440`). A transient failure no longer costs the full 4h success cooldown. |
 | Brawl Stars | `BRAWL_STARS_BASE_URL` | API base URL (default `https://api.brawlstars.com/v1`). |
 | Brawl Stars | `SYNC_INTERVAL_MINUTES` | Sync cadence in minutes (default `15`, clamped to `1`–`1440`). An additional boundary sync runs one minute before each UTC daily, season-start and season-end boundary so trophy digests have real official baselines and endings. |
 | Brawl Stars | `BRAWL_STARS_MIN_INTERVAL_MS` | Minimum delay between Brawl Stars API requests in ms (default `150`). |

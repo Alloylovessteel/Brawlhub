@@ -105,6 +105,15 @@ export interface RuntimeLeaseIdentity {
   readonly scope: string;
 }
 
+/** Persisted BrawlTools live-digest throttle marker for one club tag. */
+export interface BrawlToolsRefreshMarker {
+  readonly clubTag: string;
+  /** Epoch ms of the last successful BrawlTools enrichment, if any. */
+  readonly lastSuccessAt: number | null;
+  /** Epoch ms of the last attempt, successful or not. */
+  readonly lastAttemptAt: number;
+}
+
 export type LeaseAcquireResult =
   | { readonly kind: 'acquired'; readonly lease: RuntimeLease }
   | { readonly kind: 'held'; readonly lease: RuntimeLease | null };
@@ -120,6 +129,7 @@ const sessions = new Map<string, PersistentSession>();
 const replays = new Map<string, PersistentReplay>();
 const challenges = new Map<string, VerificationChallengeRecord>();
 const leases = new Map<string, RuntimeLease>();
+const brawltoolsRefreshMarkers = new Map<string, BrawlToolsRefreshMarker>();
 
 let trustedClient: SupabaseClient | null | undefined;
 
@@ -1218,11 +1228,80 @@ export async function releaseRuntimeLease(lease: RuntimeLease): Promise<boolean>
   return data !== null && typeof data === 'object';
 }
 
+interface BrawlToolsRefreshMarkerRow {
+  readonly club_tag: string;
+  readonly last_success_at: string | null;
+  readonly last_attempt_at: string;
+}
+
+function parseBrawlToolsRefreshMarker(value: unknown): BrawlToolsRefreshMarker | null {
+  if (value === null || typeof value !== 'object') return null;
+  const row = value as Partial<BrawlToolsRefreshMarkerRow>;
+  if (typeof row.club_tag !== 'string' || typeof row.last_attempt_at !== 'string') return null;
+  return {
+    clubTag: row.club_tag,
+    lastSuccessAt: typeof row.last_success_at === 'string' ? epoch(row.last_success_at) : null,
+    lastAttemptAt: epoch(row.last_attempt_at),
+  };
+}
+
+/** Read a BrawlTools refresh marker without modifying it (also allows fail-open decisions). */
+export async function readBrawlToolsRefreshMarker(
+  clubTag: string,
+): Promise<BrawlToolsRefreshMarker | null> {
+  const db = getClient();
+  if (db === null) return brawltoolsRefreshMarkers.get(clubTag) ?? null;
+  const { data, error } = await db
+    .from('brawltools_refresh_markers')
+    .select('*')
+    .eq('club_tag', clubTag)
+    .maybeSingle();
+  requireOk(error, 'Read BrawlTools refresh marker');
+  return parseBrawlToolsRefreshMarker(data);
+}
+
+/**
+ * Persist one live-digest enrichment attempt. A failure clears no success
+ * timestamp, so a transient outage only starts the short retry cooldown.
+ */
+export async function recordBrawlToolsRefreshMarker(input: {
+  readonly clubTag: string;
+  readonly outcome: 'success' | 'failure';
+  readonly now?: number;
+}): Promise<BrawlToolsRefreshMarker> {
+  const now = input.now ?? Date.now();
+  const previous = await readBrawlToolsRefreshMarker(input.clubTag);
+  const marker: BrawlToolsRefreshMarker = {
+    clubTag: input.clubTag,
+    lastSuccessAt:
+      input.outcome === 'success' ? now : (previous?.lastSuccessAt ?? null),
+    lastAttemptAt: now,
+  };
+  brawltoolsRefreshMarkers.set(input.clubTag, marker);
+  const db = getClient();
+  if (db === null) return marker;
+  const { error } = await db
+    .from('brawltools_refresh_markers')
+    .upsert(
+      {
+        club_tag: marker.clubTag,
+        last_success_at: marker.lastSuccessAt === null ? null : iso(marker.lastSuccessAt),
+        last_attempt_at: iso(marker.lastAttemptAt),
+      },
+      { onConflict: 'club_tag' },
+    )
+    .select('club_tag')
+    .maybeSingle();
+  requireOk(error, 'Record BrawlTools refresh marker');
+  return marker;
+}
+
 /** Clear every in-memory mirror and cached trusted client. Tests only. */
 export function clearStateCachesForTests(): void {
   sessions.clear();
   replays.clear();
   challenges.clear();
   leases.clear();
+  brawltoolsRefreshMarkers.clear();
   trustedClient = undefined;
 }

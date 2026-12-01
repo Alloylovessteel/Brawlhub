@@ -6,6 +6,10 @@ import { cleanTag } from '../../discord/format';
 import { loadBrawlToolsClubLogView } from '../brawltools-enrichment';
 import type { ClubLogPeriod } from '../types';
 import {
+  recordBrawlToolsLiveResult,
+  shouldRefreshBrawlToolsLive,
+} from './brawltools-refresh';
+import {
   currentClubLogDigestBoundary,
   dueClubLogDigests,
   type ClubLogDigestBoundary,
@@ -195,7 +199,9 @@ function digestContent(
 /**
  * Scheduled trophy digests prefer per-member deltas from BrawlTools player
  * history so the full roster is shown with real values. When BrawlTools is
- * unavailable, the stored local renderer stays authoritative.
+ * unavailable, the stored local renderer stays authoritative. Live refreshes
+ * are throttled per club (see `brawltools-refresh`) because they run after
+ * every official sync; completed windows are already enriched once per claim.
  */
 async function buildScheduledDigestImage(
   page: Awaited<ReturnType<typeof loadClubLogView>>,
@@ -203,27 +209,40 @@ async function buildScheduledDigestImage(
   live = false,
 ): Promise<{ readonly image: Buffer; readonly credited: boolean }> {
   if (page.kind !== 'ok') throw new Error('Club lookup failed');
-  try {
-    const enriched = await loadBrawlToolsClubLogView(page.value, {
-      windowStart: boundary.windowStart,
-      windowEnd: boundary.windowEnd,
-    });
-    if (enriched !== null) {
-      const credited = enriched.enrichedFromBrawlTools === true;
-      const hadLocalDeltas = page.value.rows.some((row) => row.unavailable !== true);
-      const dataSource: 'stored' | 'brawltools' | 'mixed' = !credited
-        ? 'stored'
-        : hadLocalDeltas
-          ? 'mixed'
-          : 'brawltools';
-      const label = DIGEST_LABELS[boundary.period];
-      const image = live
-        ? await buildClubLogDigestImage(enriched, label, 'live', dataSource)
-        : await buildClubLogDigestImage(enriched, label, 'completed', dataSource);
-      return { image, credited };
+  const tag = page.value.club.tag;
+  const hasMissingRows = page.value.rows.some((row) => row.unavailable === true);
+  // Wall-clock time inside the gate: this guards request budget, not the
+  // digest window, so live refreshes and historical replays behave the same.
+  const allowBrawlTools = !live || (await shouldRefreshBrawlToolsLive(tag));
+
+  let enriched: Awaited<ReturnType<typeof loadBrawlToolsClubLogView>> = null;
+  if (allowBrawlTools) {
+    try {
+      enriched = await loadBrawlToolsClubLogView(page.value, {
+        windowStart: boundary.windowStart,
+        windowEnd: boundary.windowEnd,
+      });
+    } catch {
+      // BrawlTools enrichment is fail-open; local rendering remains available.
+      enriched = null;
     }
-  } catch {
-    // BrawlTools enrichment is fail-open; local rendering remains available.
+    if (live && hasMissingRows) {
+      await recordBrawlToolsLiveResult(tag, enriched === null ? 'failure' : 'success');
+    }
+  }
+  if (enriched !== null) {
+    const credited = enriched.enrichedFromBrawlTools === true;
+    const hadLocalDeltas = page.value.rows.some((row) => row.unavailable !== true);
+    const dataSource: 'stored' | 'brawltools' | 'mixed' = !credited
+      ? 'stored'
+      : hadLocalDeltas
+        ? 'mixed'
+        : 'brawltools';
+    const label = DIGEST_LABELS[boundary.period];
+    const image = live
+      ? await buildClubLogDigestImage(enriched, label, 'live', dataSource)
+      : await buildClubLogDigestImage(enriched, label, 'completed', dataSource);
+    return { image, credited };
   }
   const image = live
     ? await buildClubLogDigestImage(page.value, DIGEST_LABELS[boundary.period], 'live')
