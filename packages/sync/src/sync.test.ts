@@ -674,6 +674,24 @@ describe('runSync', () => {
     expect(callsFor('player_snapshots', 'upsert')).toHaveLength(1);
   });
 
+  it('writes fresh boundary snapshots when the API payload is unchanged', async () => {
+    setupSuccessfulSync();
+
+    const first = await runSync({ now: T0, guildId: 'guild-test' });
+    expect(first.status).toBe('completed');
+
+    const boundary = await runSync({
+      now: new Date(T0.getTime() + 16 * 60_000),
+      guildId: 'guild-test',
+      captureBoundarySnapshots: true,
+    });
+    expect(boundary.status).toBe('completed');
+    expect(boundary.snapshotsWritten).toBe(2);
+
+    expect(callsFor('club_snapshots', 'upsert')).toHaveLength(2);
+    expect(callsFor('player_snapshots', 'upsert')).toHaveLength(2);
+  });
+
   it('writes a fresh snapshot when the identical hash belongs to a failed run', async () => {
     const state = setupSuccessfulSync();
     const first = await runSync({ now: T0, guildId: 'guild-test' });

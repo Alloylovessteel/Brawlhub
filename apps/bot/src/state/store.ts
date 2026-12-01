@@ -1086,8 +1086,10 @@ export async function readRuntimeLease(key: RuntimeLeaseIdentity): Promise<Runti
 }
 
 /**
- * Acquire a cluster-wide runtime lease. Either the row did not exist (insert)
- * or it was released/expired (conditional update), so only one owner wins.
+ * Acquire a cluster-wide runtime lease. Either the row did not exist (upsert
+ * insert) or it was released/expired (conditional update), so only one owner
+ * wins. The conflict-free upsert keeps expected contention out of the database
+ * error log; a plain insert would emit a 23505 whenever the row already exists.
  */
 export async function acquireRuntimeLease(input: {
   readonly leaseKind: string;
@@ -1114,22 +1116,25 @@ export async function acquireRuntimeLease(input: {
 
   const { data: inserted, error: insertError } = await db
     .from('guild_runtime_leases')
-    .insert({
-      lease_kind: lease.leaseKind,
-      scope: lease.scope,
-      owner_id: lease.ownerId,
-      acquired_at: iso(lease.acquiredAt),
-      expires_at: iso(lease.expiresAt),
-      released_at: null,
-    })
+    .upsert(
+      {
+        lease_kind: lease.leaseKind,
+        scope: lease.scope,
+        owner_id: lease.ownerId,
+        acquired_at: iso(lease.acquiredAt),
+        expires_at: iso(lease.expiresAt),
+        released_at: null,
+      },
+      { onConflict: 'lease_kind,scope', ignoreDuplicates: true },
+    )
     .select()
     .maybeSingle();
-  if (insertError === null || insertError === undefined) {
+  requireOk(insertError, 'Acquire runtime lease');
+  if (inserted !== null) {
     const parsed = parseLeaseRow(inserted) ?? lease;
     leases.set(leaseKey(lease), parsed);
     return { kind: 'acquired', lease: parsed };
   }
-  if (!isUniqueViolation(insertError)) requireOk(insertError, 'Acquire runtime lease');
 
   const existing = await readRuntimeLease(lease);
   if (leaseActive(existing, now)) return { kind: 'held', lease: existing };

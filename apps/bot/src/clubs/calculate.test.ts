@@ -118,12 +118,26 @@ describe('club calculations', () => {
     ).toEqual({ today: 100, week: null, season: null });
   });
 
-  it('accepts a baseline exactly two hours before the boundary and rejects older ones', () => {
+  it('keeps a forced boundary baseline valid for the whole UTC day', () => {
+    const now = new Date('2026-11-18T12:00:00.000Z');
+    const snapshots = [snapshot('2026-11-17T23:59:00.000Z', 1200)];
+
+    expect(
+      calculateTrophyProgression({
+        snapshots,
+        currentTrophies: 1300,
+        currentAt: now.toISOString(),
+        now,
+      }).today,
+    ).toBe(100);
+  });
+
+  it('accepts a baseline from the previous 24 hours and rejects older ones', () => {
     const now = new Date('2026-11-18T12:00:00.000Z');
 
     expect(
       calculateTrophyProgression({
-        snapshots: [snapshot('2026-11-17T22:00:00.000Z', 1200)],
+        snapshots: [snapshot('2026-11-17T00:00:00.000Z', 1200)],
         currentTrophies: 1300,
         currentAt: now.toISOString(),
         now,
@@ -132,7 +146,7 @@ describe('club calculations', () => {
 
     expect(
       calculateTrophyProgression({
-        snapshots: [snapshot('2026-11-17T21:59:59.000Z', 1200)],
+        snapshots: [snapshot('2026-11-16T23:59:59.000Z', 1200)],
         currentTrophies: 1300,
         currentAt: now.toISOString(),
         now,

@@ -212,7 +212,7 @@ export async function buildClubLogPageImage(
 
   const clubName = clean(view.club.name, 34, 'Unnamed club');
 
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${height}" viewBox="0 0 ${WIDTH} ${height}">
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${height}" viewBox="0 0 ${WIDTH} ${height}" font-family="'DejaVu Sans', Arial, Helvetica, sans-serif">
   ${frame(height)}
   ${header('BRAWLHUB • CLUB LOGS', 'STORED OFFICIAL DATA')}
   ${clubHeading(view.club.tag, view.club.name, `Trophy Progression / ${periodLabel}`)}
@@ -260,7 +260,7 @@ export async function buildClubLogDigestImage(
       : rows.map((row, index) => rowMarkup(row, rowsTop + index * ROW_HEIGHT)).join('');
 
   const clubName = clean(view.club.name, 34, 'Unnamed club');
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${height}" viewBox="0 0 ${WIDTH} ${height}">
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${height}" viewBox="0 0 ${WIDTH} ${height}" font-family="'DejaVu Sans', Arial, Helvetica, sans-serif">
   ${frame(height)}
   ${header(
     'BRAWLHUB • CLUB LOGS',
@@ -314,7 +314,7 @@ export async function buildClubLogEventImage(
         ? '#ffd08a'
         : '#7de2a0';
 
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${height}" viewBox="0 0 ${WIDTH} ${height}">
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${height}" viewBox="0 0 ${WIDTH} ${height}" font-family="'DejaVu Sans', Arial, Helvetica, sans-serif">
   ${frame(height)}
   ${header('BRAWLHUB • CLUB LOGS', 'MEMBERS & ROLES')}
   ${clubHeading(club.tag, club.name, 'Members & Roles / Stored Changes')}
