@@ -2,9 +2,8 @@ import { createLogger } from '@brawlhub/logging';
 import { REST, Routes } from 'discord.js';
 import { getBotConfig } from '../../config';
 import { isDefinitiveDiscordRejection } from '../../discord/errors';
-import { cleanTag } from '../../discord/format';
 import { loadBrawlToolsClubLogView } from '../brawltools-enrichment';
-import type { ClubLogPeriod } from '../types';
+import type { ClubLogPeriod, ClubLogView } from '../types';
 import {
   recordBrawlToolsLiveResult,
   shouldRefreshBrawlToolsLive,
@@ -14,7 +13,10 @@ import {
   dueClubLogDigests,
   type ClubLogDigestBoundary,
 } from './digest';
-import { buildClubLogDigestImage, buildClubLogEventImage } from './image';
+import {
+  buildScheduledClubLogDigestEmbed,
+  buildScheduledClubLogEventEmbed,
+} from './embed';
 import { loadClubLogView } from './page-view';
 import {
   advanceClubLogDigestClaim,
@@ -62,11 +64,6 @@ function safeText(value: string, maximum: number): string {
   return text.length <= maximum ? text : `${text.slice(0, maximum - 1)}…`;
 }
 
-function filename(tag: string, suffix: string): string {
-  const slug = cleanTag(tag).toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'club';
-  return `club-log-${slug}-${suffix}-${Date.now()}.png`;
-}
-
 /** Run independent per-log work with a cap so one slow Discord call does not serialize every club. */
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -97,7 +94,7 @@ async function mapWithConcurrency<T, R>(
 let eventPollRunning = false;
 
 /**
- * Post one changes-only image per subscribed club when new events exist.
+ * Post one changes-only embed per subscribed club when new events exist.
  * The guard prevents a manual sync follow-up from overlapping the scheduled
  * poll and posting the same ledger rows twice before either write lands.
  */
@@ -139,19 +136,17 @@ async function postClubLogEvents(guildIds?: readonly string[]): Promise<void> {
           // Changes post once under the legacy `today` key so old event-ledger
           // rows from 0032 are not republished as a new event log.
           const period: ClubLogPeriod = 'today';
-          const image = await buildClubLogEventImage(
+          const embed = buildScheduledClubLogEventEmbed(
             { name: log.clubName, tag: log.clubTag },
             events,
             capacity,
           );
-          const name = filename(log.clubTag, 'changes');
           await rest.post(Routes.channelMessages(log.channelId), {
             body: {
               content: `${safeText(log.clubName, 60)} • Club Log / Members & Roles`,
               allowed_mentions: { parse: [] },
-              attachments: [{ id: '0', filename: name }],
+              embeds: [embed],
             },
-            files: [{ key: 'files[0]', name, data: image, contentType: 'image/png' }],
           });
           await markClubLogEventsDelivered(
             guildId,
@@ -188,26 +183,24 @@ function digestContent(
   clubName: string,
   boundary: ClubLogDigestBoundary,
   live = false,
-  credited = false,
 ): string {
   const label = DIGEST_LABELS[boundary.period];
   const mode = live ? ' / current UTC day' : '';
-  const credit = credited ? ' • Image by BrawlTools' : '';
-  return `${safeText(clubName, 60)} • Club Log / Trophy Progression / ${label}${mode} — ${boundary.label} (UTC)${credit}`;
+  return `${safeText(clubName, 60)} • Club Log / Trophy Progression / ${label}${mode} — ${boundary.label} (UTC)`;
 }
 
 /**
  * Scheduled trophy digests prefer per-member deltas from BrawlTools player
  * history so the full roster is shown with real values. When BrawlTools is
- * unavailable, the stored local renderer stays authoritative. Live refreshes
- * are throttled per club (see `brawltools-refresh`) because they run after
- * every official sync; completed windows are already enriched once per claim.
+ * unavailable, the stored local view stays authoritative. Live refreshes are
+ * throttled per club (see `brawltools-refresh`) because they run after every
+ * official sync; completed windows are already enriched once per claim.
  */
-async function buildScheduledDigestImage(
+async function loadScheduledDigestView(
   page: Awaited<ReturnType<typeof loadClubLogView>>,
   boundary: ClubLogDigestBoundary,
   live = false,
-): Promise<{ readonly image: Buffer; readonly credited: boolean }> {
+): Promise<ClubLogView> {
   if (page.kind !== 'ok') throw new Error('Club lookup failed');
   const tag = page.value.club.tag;
   const hasMissingRows = page.value.rows.some((row) => row.unavailable === true);
@@ -230,24 +223,7 @@ async function buildScheduledDigestImage(
       await recordBrawlToolsLiveResult(tag, enriched === null ? 'failure' : 'success');
     }
   }
-  if (enriched !== null) {
-    const credited = enriched.enrichedFromBrawlTools === true;
-    const hadLocalDeltas = page.value.rows.some((row) => row.unavailable !== true);
-    const dataSource: 'stored' | 'brawltools' | 'mixed' = !credited
-      ? 'stored'
-      : hadLocalDeltas
-        ? 'mixed'
-        : 'brawltools';
-    const label = DIGEST_LABELS[boundary.period];
-    const image = live
-      ? await buildClubLogDigestImage(enriched, label, 'live', dataSource)
-      : await buildClubLogDigestImage(enriched, label, 'completed', dataSource);
-    return { image, credited };
-  }
-  const image = live
-    ? await buildClubLogDigestImage(page.value, DIGEST_LABELS[boundary.period], 'live')
-    : await buildClubLogDigestImage(page.value, DIGEST_LABELS[boundary.period]);
-  return { image, credited: false };
+  return enriched ?? page.value;
 }
 
 function isUnknownDiscordMessage(error: unknown): boolean {
@@ -406,8 +382,7 @@ export async function refreshTodayClubLogDigest(
       }
     }
 
-    let image: Buffer;
-    let credited = false;
+    let embed: ReturnType<typeof buildScheduledClubLogDigestEmbed>;
     try {
       const page = await loadClubLogView({
         guildId,
@@ -417,9 +392,8 @@ export async function refreshTodayClubLogDigest(
         now: liveBoundary.windowEnd,
         asOf: liveBoundary.windowEnd,
       });
-      const rendered = await buildScheduledDigestImage(page, liveBoundary, true);
-      image = rendered.image;
-      credited = rendered.credited;
+      const view = await loadScheduledDigestView(page, liveBoundary, true);
+      embed = buildScheduledClubLogDigestEmbed(view, liveBoundary, true);
     } catch (error) {
       if (claim !== null) {
         await releaseClubLogDigestClaims(guildId, claim.claimId, [claim.key]);
@@ -443,14 +417,14 @@ export async function refreshTodayClubLogDigest(
       return;
     }
 
-    const name = filename(log.clubTag, `today-${liveBoundary.periodKey}-live`);
     const request = {
       body: {
-        content: digestContent(log.clubName, liveBoundary, true, credited),
+        content: digestContent(log.clubName, liveBoundary, true),
         allowed_mentions: { parse: [] },
-        attachments: [{ id: '0', filename: name }],
+        // Clear the legacy PNG attachment when editing an older digest message.
+        attachments: [],
+        embeds: [embed],
       },
-      files: [{ key: 'files[0]', name, data: image, contentType: 'image/png' }],
     };
     try {
       await rest.patch(Routes.channelMessage(sourcePost.channelId, sourcePost.messageId), request);
@@ -593,7 +567,6 @@ export async function runClubLogDigests(now: Date = new Date()): Promise<void> {
           channelId: log.channelId,
         };
         let reachedSending = false;
-        let credited = false;
         try {
           // Stage every step before the Discord call: only a pre-send failure
           // may release its claim for another poll to retry.
@@ -614,23 +587,20 @@ export async function runClubLogDigests(now: Date = new Date()): Promise<void> {
               ? { seasonStartIso: boundary.windowStart.toISOString() }
               : {}),
           });
-          const rendered = await buildScheduledDigestImage(page, boundary);
-          const image = rendered.image;
-          credited = rendered.credited;
+          const view = await loadScheduledDigestView(page, boundary);
+          const embed = buildScheduledClubLogDigestEmbed(view, boundary);
           if (!(await advanceClubLogDigestClaim(guildId, claim.claimId, key, 'loading', 'sending'))) {
             failedKeys.push(key);
             logger.warn('Club trophy digest claim could not reach sending; window stays retryable', details);
             continue;
           }
           reachedSending = true;
-          const name = filename(log.clubTag, `${boundary.period}-${boundary.periodKey}`);
           const response = (await rest.post(Routes.channelMessages(log.channelId), {
             body: {
-              content: digestContent(log.clubName, boundary, false, credited),
+              content: digestContent(log.clubName, boundary),
               allowed_mentions: { parse: [] },
-              attachments: [{ id: '0', filename: name }],
+              embeds: [embed],
             },
-            files: [{ key: 'files[0]', name, data: image, contentType: 'image/png' }],
           })) as { id?: string } | undefined;
           const messageId = response?.id;
           if (messageId === undefined || messageId === '') {

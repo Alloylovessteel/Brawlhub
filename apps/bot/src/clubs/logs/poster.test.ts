@@ -29,7 +29,10 @@ const mocks = vi.hoisted(() => ({
   },
   digest: { currentClubLogDigestBoundary: vi.fn(), dueClubLogDigests: vi.fn() },
   pageView: { loadClubLogView: vi.fn() },
-  image: { buildClubLogEventImage: vi.fn(), buildClubLogDigestImage: vi.fn() },
+  embed: {
+    buildScheduledClubLogEventEmbed: vi.fn(),
+    buildScheduledClubLogDigestEmbed: vi.fn(),
+  },
   brawltools: { loadBrawlToolsClubLogView: vi.fn() },
   brawltoolsRefresh: {
     shouldRefreshBrawlToolsLive: vi.fn(),
@@ -64,7 +67,7 @@ vi.mock('@brawlhub/logging', () => ({ createLogger: () => mocks.logger }));
 vi.mock('./service', () => mocks.service);
 vi.mock('./digest', () => mocks.digest);
 vi.mock('./page-view', () => mocks.pageView);
-vi.mock('./image', () => mocks.image);
+vi.mock('./embed', () => mocks.embed);
 vi.mock('../brawltools-enrichment', () => mocks.brawltools);
 vi.mock('./brawltools-refresh', () => mocks.brawltoolsRefresh);
 
@@ -243,10 +246,10 @@ beforeEach(() => {
   mocks.digest.currentClubLogDigestBoundary.mockImplementation((now: Date) => liveBoundary(now));
   mocks.pageView.loadClubLogView.mockReset();
   mocks.pageView.loadClubLogView.mockResolvedValue({ kind: 'ok', value: view() });
-  mocks.image.buildClubLogEventImage.mockReset();
-  mocks.image.buildClubLogEventImage.mockResolvedValue(Buffer.from('fake-event-png'));
-  mocks.image.buildClubLogDigestImage.mockReset();
-  mocks.image.buildClubLogDigestImage.mockResolvedValue(Buffer.from('fake-digest-png'));
+  mocks.embed.buildScheduledClubLogEventEmbed.mockReset();
+  mocks.embed.buildScheduledClubLogEventEmbed.mockReturnValue({ title: 'event-embed' });
+  mocks.embed.buildScheduledClubLogDigestEmbed.mockReset();
+  mocks.embed.buildScheduledClubLogDigestEmbed.mockReturnValue({ title: 'digest-embed' });
   mocks.brawltools.loadBrawlToolsClubLogView.mockReset();
   mocks.brawltools.loadBrawlToolsClubLogView.mockResolvedValue(null);
   mocks.brawltoolsRefresh.shouldRefreshBrawlToolsLive.mockReset();
@@ -299,11 +302,11 @@ describe('runClubLogsPost', () => {
     expect(mocks.post).toHaveBeenCalledOnce();
   });
 
-  it('posts one Members & Roles PNG and records the legacy today delivery', async () => {
+  it('posts one Members & Roles embed and records the legacy today delivery', async () => {
     await runClubLogsPost();
 
     expect(mocks.pageView.loadClubLogView).not.toHaveBeenCalled();
-    expect(mocks.image.buildClubLogEventImage).toHaveBeenCalledWith(
+    expect(mocks.embed.buildScheduledClubLogEventEmbed).toHaveBeenCalledWith(
       { name: 'Alpha', tag: 'ALPHA' },
       group().events,
       null,
@@ -314,19 +317,9 @@ describe('runClubLogsPost', () => {
     const body = request['body'] as Record<string, unknown>;
     expect(body['content']).toBe('Alpha • Club Log / Members & Roles');
     expect(body['allowed_mentions']).toEqual({ parse: [] });
-    const attachments = body['attachments'] as Array<Record<string, unknown>>;
-    expect(attachments).toHaveLength(1);
-    const filename = attachments[0]?.['filename'] as string;
-    expect(filename).toMatch(/^club-log-alpha-changes-\d+\.png$/);
-    const files = request['files'] as Array<Record<string, unknown>>;
-    expect(files).toEqual([
-      {
-        key: 'files[0]',
-        name: filename,
-        data: Buffer.from('fake-event-png'),
-        contentType: 'image/png',
-      },
-    ]);
+    expect(body['embeds']).toEqual([{ title: 'event-embed' }]);
+    expect(body['attachments']).toBeUndefined();
+    expect(request['files']).toBeUndefined();
     expect(mocks.service.markClubLogEventsDelivered).toHaveBeenCalledWith(GUILD_ID, [
       { logId: LOG_ID, period: 'today', kind: 'role', eventId: 'r1' },
     ]);
@@ -375,7 +368,9 @@ describe('runClubLogsPost', () => {
   });
 
   it('leaves events undelivered when rendering fails', async () => {
-    mocks.image.buildClubLogEventImage.mockRejectedValue(new Error('render failed'));
+    mocks.embed.buildScheduledClubLogEventEmbed.mockImplementation(() => {
+      throw new Error('render failed');
+    });
 
     await runClubLogsPost();
 
@@ -420,7 +415,7 @@ describe('runClubLogDigests', () => {
       now: new Date('2026-11-21T23:59:59.999Z'),
       asOf: new Date('2026-11-21T23:59:59.999Z'),
     });
-    expect(mocks.image.buildClubLogDigestImage).toHaveBeenCalledWith(view(), 'Daily');
+    expect(mocks.embed.buildScheduledClubLogDigestEmbed).toHaveBeenCalledWith(view(), boundaries()[0]);
     expect(mocks.service.advanceClubLogDigestClaim.mock.calls).toEqual([
       [GUILD_ID, 'claim-1', `${LOG_ID}:today:2026-11-21`, 'reserved', 'loading'],
       [GUILD_ID, 'claim-1', `${LOG_ID}:today:2026-11-21`, 'loading', 'sending'],
@@ -431,6 +426,8 @@ describe('runClubLogDigests', () => {
     const body = request['body'] as Record<string, unknown>;
     expect(body['content']).toBe('Alpha • Club Log / Trophy Progression / Daily — Nov 21 (UTC)');
     expect(body['allowed_mentions']).toEqual({ parse: [] });
+    expect(body['embeds']).toEqual([{ title: 'digest-embed' }]);
+    expect(request['files']).toBeUndefined();
     expect(mocks.service.markClubLogDigestPosted).toHaveBeenCalledWith(GUILD_ID, [
       {
         logId: LOG_ID,
@@ -442,10 +439,9 @@ describe('runClubLogDigests', () => {
     ]);
   });
 
-  it('posts a credited per-member BrawlTools PNG for a scheduled digest when available', async () => {
+  it('uses enriched BrawlTools rows in the scheduled digest embed without credit', async () => {
     const enriched = { ...view(), enrichedFromBrawlTools: true };
     mocks.brawltools.loadBrawlToolsClubLogView.mockResolvedValue(enriched);
-    mocks.image.buildClubLogDigestImage.mockResolvedValue(Buffer.from('bt-member-png'));
 
     await runClubLogDigests(NOV_22);
 
@@ -453,19 +449,16 @@ describe('runClubLogDigests', () => {
       windowStart: new Date('2026-11-21T00:00:00.000Z'),
       windowEnd: new Date('2026-11-21T23:59:59.999Z'),
     });
-    expect(mocks.image.buildClubLogDigestImage).toHaveBeenCalledWith(
+    expect(mocks.embed.buildScheduledClubLogDigestEmbed).toHaveBeenCalledWith(
       enriched,
-      'Daily',
-      'completed',
-      'brawltools',
+      boundaries()[0],
     );
     const [, request] = mocks.post.mock.calls[0] as [string, Record<string, unknown>];
     const body = request['body'] as Record<string, unknown>;
-    expect(body['content']).toBe(
-      'Alpha • Club Log / Trophy Progression / Daily — Nov 21 (UTC) • Image by BrawlTools',
-    );
-    const files = request['files'] as Array<Record<string, unknown>>;
-    expect(files[0]?.['data']).toEqual(Buffer.from('bt-member-png'));
+    expect(body['content']).toBe('Alpha • Club Log / Trophy Progression / Daily — Nov 21 (UTC)');
+    expect(JSON.stringify(body)).not.toContain('BrawlTools');
+    expect(body['embeds']).toEqual([{ title: 'digest-embed' }]);
+    expect(request['files']).toBeUndefined();
   });
 
   it('does not throttle enrichment of completed digest windows', async () => {
@@ -478,15 +471,15 @@ describe('runClubLogDigests', () => {
     expect(mocks.brawltools.loadBrawlToolsClubLogView).toHaveBeenCalledOnce();
   });
 
-  it('falls back to the local digest PNG when BrawlTools throws', async () => {
+  it('falls back to the local digest embed when BrawlTools throws', async () => {
     mocks.brawltools.loadBrawlToolsClubLogView.mockRejectedValue(new Error('rate limited'));
 
     await runClubLogDigests(NOV_22);
 
-    expect(mocks.image.buildClubLogDigestImage).toHaveBeenCalledWith(view(), 'Daily');
+    expect(mocks.embed.buildScheduledClubLogDigestEmbed).toHaveBeenCalledWith(view(), boundaries()[0]);
     const [, request] = mocks.post.mock.calls[0] as [string, Record<string, unknown>];
     const body = request['body'] as Record<string, unknown>;
-    expect(body['content']).not.toContain('BrawlTools');
+    expect(JSON.stringify(body)).not.toContain('BrawlTools');
   });
 
   it('skips already-posted windows and periods the log does not subscribe to', async () => {
@@ -558,7 +551,7 @@ describe('runClubLogDigests', () => {
       asOf: seasonBoundary.windowEnd,
       seasonStartIso: SEASON_START,
     });
-    expect(mocks.image.buildClubLogDigestImage).toHaveBeenCalledWith(view(), 'Season');
+    expect(mocks.embed.buildScheduledClubLogDigestEmbed).toHaveBeenCalledWith(view(), seasonBoundary);
     expect(mocks.service.markClubLogDigestPosted).toHaveBeenCalledWith(GUILD_ID, [
       {
         logId: LOG_ID,
@@ -708,7 +701,11 @@ describe('refreshTodayClubLogDigest', () => {
       now: NOV_22,
       asOf: NOV_22,
     });
-    expect(mocks.image.buildClubLogDigestImage).toHaveBeenCalledWith(view(), 'Daily', 'live');
+    expect(mocks.embed.buildScheduledClubLogDigestEmbed).toHaveBeenCalledWith(
+      view(),
+      liveBoundary(NOV_22),
+      true,
+    );
     expect(mocks.service.rekeyClubLogDigestPost).toHaveBeenCalledWith(
       GUILD_ID,
       sourcePost,
@@ -723,26 +720,15 @@ describe('refreshTodayClubLogDigest', () => {
       'Alpha • Club Log / Trophy Progression / Daily / current UTC day — Nov 22 (UTC)',
     );
     expect(body['allowed_mentions']).toEqual({ parse: [] });
-    const attachments = body['attachments'] as Array<Record<string, unknown>>;
-    expect(attachments).toHaveLength(1);
-    const filename = attachments[0]?.['filename'] as string;
-    expect(filename).toMatch(/^club-log-alpha-today-2026-11-22-live-\d+\.png$/);
-    const files = request['files'] as Array<Record<string, unknown>>;
-    expect(files).toEqual([
-      {
-        key: 'files[0]',
-        name: filename,
-        data: Buffer.from('fake-digest-png'),
-        contentType: 'image/png',
-      },
-    ]);
+    expect(body['embeds']).toEqual([{ title: 'digest-embed' }]);
+    expect(body['attachments']).toEqual([]);
+    expect(request['files']).toBeUndefined();
     expect(mocks.logger.warn).not.toHaveBeenCalled();
   });
 
-  it('uses a credited per-member BrawlTools PNG for the live daily refresh when available', async () => {
+  it('uses enriched BrawlTools rows in the live digest embed without credit', async () => {
     const enriched = { ...view(), enrichedFromBrawlTools: true };
     mocks.brawltools.loadBrawlToolsClubLogView.mockResolvedValue(enriched);
-    mocks.image.buildClubLogDigestImage.mockResolvedValue(Buffer.from('bt-live-member-png'));
 
     await refreshTodayClubLogDigest(GUILD_ID, NOV_22);
 
@@ -750,19 +736,19 @@ describe('refreshTodayClubLogDigest', () => {
       windowStart: liveBoundary(NOV_22).windowStart,
       windowEnd: NOV_22,
     });
-    expect(mocks.image.buildClubLogDigestImage).toHaveBeenCalledWith(
+    expect(mocks.embed.buildScheduledClubLogDigestEmbed).toHaveBeenCalledWith(
       enriched,
-      'Daily',
-      'live',
-      'brawltools',
+      liveBoundary(NOV_22),
+      true,
     );
     const [, request] = mocks.patch.mock.calls[0] as [string, Record<string, unknown>];
     const body = request['body'] as Record<string, unknown>;
     expect(body['content']).toBe(
-      'Alpha • Club Log / Trophy Progression / Daily / current UTC day — Nov 22 (UTC) • Image by BrawlTools',
+      'Alpha • Club Log / Trophy Progression / Daily / current UTC day — Nov 22 (UTC)',
     );
-    const files = request['files'] as Array<Record<string, unknown>>;
-    expect(files[0]?.['data']).toEqual(Buffer.from('bt-live-member-png'));
+    expect(JSON.stringify(body)).not.toContain('BrawlTools');
+    expect(body['embeds']).toEqual([{ title: 'digest-embed' }]);
+    expect(request['files']).toBeUndefined();
   });
 
   it('throttles live BrawlTools enrichment and renders the official local view', async () => {
@@ -773,7 +759,11 @@ describe('refreshTodayClubLogDigest', () => {
     expect(mocks.brawltoolsRefresh.shouldRefreshBrawlToolsLive).toHaveBeenCalledWith('ALPHA');
     expect(mocks.brawltools.loadBrawlToolsClubLogView).not.toHaveBeenCalled();
     expect(mocks.brawltoolsRefresh.recordBrawlToolsLiveResult).not.toHaveBeenCalled();
-    expect(mocks.image.buildClubLogDigestImage).toHaveBeenCalledWith(view(), 'Daily', 'live');
+    expect(mocks.embed.buildScheduledClubLogDigestEmbed).toHaveBeenCalledWith(
+      view(),
+      liveBoundary(NOV_22),
+      true,
+    );
     const [, request] = mocks.patch.mock.calls[0] as [string, Record<string, unknown>];
     const body = request['body'] as Record<string, unknown>;
     expect(body['content']).toBe(
@@ -979,7 +969,7 @@ describe('refreshTodayClubLogDigest', () => {
     await refreshTodayClubLogDigest(GUILD_ID, NOV_22);
 
     expect(mocks.patch).not.toHaveBeenCalled();
-    expect(mocks.image.buildClubLogDigestImage).not.toHaveBeenCalled();
+    expect(mocks.embed.buildScheduledClubLogDigestEmbed).not.toHaveBeenCalled();
   });
 
   it('redacts the token when Discord rejects the refresh', async () => {

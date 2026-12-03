@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { buildClubLogEventEmbed, buildClubLogsConfigEmbed } from './embed';
+import {
+  buildClubLogEventEmbed,
+  buildClubLogsConfigEmbed,
+  buildScheduledClubLogDigestEmbed,
+  buildScheduledClubLogEventEmbed,
+} from './embed';
+import type { ClubLogView } from '../types';
+import type { ClubLogDigestBoundary } from './digest';
 import type { ClubLogConfig, ClubLogEvent } from './types';
 
 const GUILD_ID = '123456789012345678';
@@ -138,5 +145,103 @@ describe('buildClubLogEventEmbed', () => {
       expect(field.value.length).toBeLessThanOrEqual(1024);
     }
     expect(contentLength(json as never)).toBeLessThanOrEqual(6000);
+  });
+});
+
+function digestView(): ClubLogView {
+  return {
+    club: {
+      id: LOG.clubId,
+      tag: 'ALPHA',
+      name: 'Alpha',
+      description: null,
+      trophies: 1_552_046,
+      requiredTrophies: null,
+      memberCount: 30,
+      lastSyncedAt: '2026-11-21T23:59:59.999Z',
+    },
+    period: 'today',
+    rows: [
+      {
+        rank: 1,
+        member: {
+          tag: '#PLAYER',
+          name: 'Player',
+          trophies: 65_650,
+          role: null,
+          playerId: null,
+          highestTrophies: 65_650,
+        },
+        change: 1_000,
+      },
+      {
+        rank: 2,
+        member: {
+          tag: '#MISSING',
+          name: 'Missing',
+          trophies: 50_000,
+          role: null,
+          playerId: null,
+          highestTrophies: 50_000,
+        },
+        change: 0,
+        unavailable: true,
+      },
+    ],
+    unavailable: 1,
+    latestSnapshotAt: '2026-11-21T23:59:59.999Z',
+    latestSyncAt: '2026-11-21T23:59:59.999Z',
+  };
+}
+
+const DIGEST_BOUNDARY: ClubLogDigestBoundary = {
+  period: 'today',
+  periodKey: '2026-11-21',
+  windowStart: new Date('2026-11-21T00:00:00.000Z'),
+  windowEnd: new Date('2026-11-21T23:59:59.999Z'),
+  label: 'Nov 21',
+};
+
+describe('scheduled club log embeds', () => {
+  it('renders Members & Roles as a text embed with no image and bounded fields', () => {
+    const events = Array.from({ length: 30 }, (_, index) =>
+      event({ id: `e${index}`, description: 'X'.repeat(4000) }),
+    );
+    const embed = buildScheduledClubLogEventEmbed(
+      { name: 'Alpha', tag: 'ALPHA' },
+      events,
+      { memberCount: 30, isFull: true },
+    );
+
+    expect(embed.title).toBe('Alpha • Club Logs');
+    expect(embed.image).toBeUndefined();
+    expect(embed.fields?.length).toBeLessThanOrEqual(25);
+    expect(embed.fields?.find((field) => field.name === 'Capacity')?.value).toBe('30/30 full');
+    expect(embed.fields?.find((field) => field.name === 'Membership')?.value).toBe('20');
+    for (const field of embed.fields ?? []) {
+      expect(field.name.length).toBeLessThanOrEqual(256);
+      expect(field.value.length).toBeLessThanOrEqual(1000);
+    }
+    expect(contentLength(embed as never)).toBeLessThanOrEqual(6000);
+  });
+
+  it('renders daily trophy progression with no BrawlTools credit', () => {
+    const embed = buildScheduledClubLogDigestEmbed(digestView(), DIGEST_BOUNDARY);
+
+    expect(embed.title).toBe('Alpha • Club Log / Trophy Progression');
+    expect(embed.description).toBe('Daily • Nov 21 (UTC) • 2 members • 1 unavailable');
+    expect(embed.image).toBeUndefined();
+    expect(embed.fields?.[0]?.value).toContain('#PLAYER');
+    expect(embed.fields?.[0]?.value).toContain('+1,000');
+    expect(embed.fields?.[0]?.value).toContain('—');
+    expect(JSON.stringify(embed)).not.toContain('BrawlTools');
+    expect(contentLength(embed as never)).toBeLessThanOrEqual(6000);
+  });
+
+  it('labels a live digest as the current UTC day', () => {
+    const embed = buildScheduledClubLogDigestEmbed(digestView(), DIGEST_BOUNDARY, true);
+
+    expect(embed.description).toBe('Daily • current UTC day (UTC) • 2 members • 1 unavailable');
+    expect(embed.footer?.text).toContain('Current UTC day');
   });
 });
