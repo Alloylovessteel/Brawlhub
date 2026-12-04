@@ -3,12 +3,13 @@ import {
   SlashCommandBuilder,
   SlashCommandSubcommandBuilder,
   type ChatInputCommandInteraction,
+  type ModalSubmitInteraction,
   type SlashCommandSubcommandsOnlyBuilder,
 } from 'discord.js';
 import { handleAudit } from '../audit.js';
 import { handleAuto, autoCommandData } from '../auto.js';
 import { handleInactivity, inactivityCommandData } from '../inactivity.js';
-import { handleSettings, settingsCommandData } from '../settings.js';
+import { handleSettings, handleSettingsModal, settingsCommandData } from '../settings.js';
 import { handleSyncCommand, syncCommandData } from '../sync.js';
 import { handleUpdate } from '../update.js';
 import { asLegacyChatInput } from './adapter.js';
@@ -107,3 +108,10 @@ export async function handleSettingsAnchor(interaction: ChatInputCommandInteract
 
 /** Settings owns the original settings, audit, auto and update component IDs. */
 export const handleSettingsAnchorComponent = handleCompositeComponent;
+
+/** Forward the per-club nickname prefix modal to /settings. */
+export async function handleSettingsAnchorModal(
+  interaction: ModalSubmitInteraction,
+): Promise<void> {
+  await handleSettingsModal(interaction);
+}

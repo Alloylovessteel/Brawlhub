@@ -7,19 +7,41 @@ import {
   ChannelSelectMenuBuilder,
   ChannelType,
   EmbedBuilder,
+  LabelBuilder,
   MessageFlags,
+  ModalBuilder,
   RoleSelectMenuBuilder,
   SlashCommandBuilder,
   StringSelectMenuBuilder,
+  TextInputBuilder,
+  TextInputStyle,
 } from 'discord.js';
-import type { ChatInputCommandInteraction } from 'discord.js';
+import type { ChatInputCommandInteraction, ModalSubmitInteraction } from 'discord.js';
 import type { Role } from '@brawlhub/shared';
 import { createLogger } from '@brawlhub/logging';
 import { refreshOverviewNow } from '../clubs/overview/service';
+import { OVERVIEW_FIELD_KEYS, OVERVIEW_FIELD_LABELS } from '../clubs/overview/fields';
+import { getRegisteredClubs } from '../clubs/service.js';
+import { loadGuildClubRoleState, CLUB_ROLE_RANKS, clubRoleLabel } from '../club-roles/service.js';
+import { loadGuildRankedRoleState, RANKED_TIERS } from '../ranked-roles/service.js';
+import { listAutoRoleRules } from '../role-automation/service.js';
+import { DEFAULT_TIER_KEYS, ROLE_KINDS, ROLE_KIND_LABELS } from '../role-automation/tiers.js';
+import { readInactivitySettings, updateInactivitySettings } from '../reports/inactivity.js';
+import {
+  listGuildClubNicknamePrefixes,
+  loadClubNicknamePrefix,
+  loadGuildNicknameSettings,
+  normalizePrefix,
+  refreshNicknamesForClub,
+  saveClubNicknamePrefix,
+  saveGuildNicknameSettings,
+} from '../nickname-sync/service.js';
+import { updateGuildOverviewFields } from '../admin/service';
 import {
   buildRoleMappingsEmbed,
   buildSettingsUpdatedEmbed,
   buildSettingsViewEmbed,
+  type GuildSettingsExtras,
 } from '../admin/embed';
 import { replyAdminError } from '../admin/errors';
 import {
@@ -61,16 +83,34 @@ const pendingChanges = new ConfirmationStore<PendingSettingsChange>(
   'settings-change',
 );
 
+type SetupGroup = 'channels' | 'roles' | 'reports' | 'verification' | 'automation';
+
 type SetupStep =
   | { kind: 'root' }
+  | { kind: 'group'; group: SetupGroup }
   | { kind: 'role_mappings' }
   | { kind: 'role_add_pick_discord' }
   | { kind: 'role_add_pick_brawlhub'; discordRoleId: string }
   | { kind: 'role_remove_pick' }
   | { kind: 'announcement_channel' }
+  | { kind: 'overview_channel' }
+  | { kind: 'report_channel'; reportType: ReportType }
+  | { kind: 'inactivity_channel' }
   | { kind: 'verified_role' }
   | { kind: 'unverified_role' }
-  | { kind: 'verification_log_channel' };
+  | { kind: 'verification_channel' }
+  | { kind: 'verification_log_channel' }
+  | { kind: 'ranked_roles' }
+  | { kind: 'club_roles' }
+  | { kind: 'auto_roles' }
+  | { kind: 'overview_fields' }
+  | { kind: 'inactivity_days' }
+  | { kind: 'nickname_sync' }
+  | { kind: 'nickname_prefix' }
+  | { kind: 'club_prefix_pick' }
+  | { kind: 'club_prefix_edit'; clubId: string };
+
+type ReportType = 'daily' | 'weekly' | 'monthly';
 
 interface SetupSession {
   readonly userId: string;
@@ -199,6 +239,20 @@ export const settingsCommandData = new SlashCommandBuilder()
   )
   .addSubcommand((subcommand) =>
     subcommand
+      .setName('set-verified-role')
+      .setDescription('Set the guild verified-member role')
+      .addRoleOption((option) =>
+        option
+          .setName('role')
+          .setDescription('Role assigned to verified BrawlHub members')
+          .setRequired(true),
+      ),
+  )
+  .addSubcommand((subcommand) =>
+    subcommand.setName('clear-verified-role').setDescription('Clear the guild verified-member role'),
+  )
+  .addSubcommand((subcommand) =>
+    subcommand
       .setName('set-unverified-role')
       .setDescription('Set the guild unverified-member role')
       .addRoleOption((option) =>
@@ -278,6 +332,7 @@ const FIELD_LABELS: Readonly<Record<GuildSettingsField, string>> = {
   reportDailyChannelId: 'Daily report channel',
   reportWeeklyChannelId: 'Weekly report channel',
   reportMonthlyChannelId: 'Monthly report channel',
+  verificationChannelId: 'Verification channel',
   verificationLogChannelId: 'Verification log channel',
 };
 
@@ -313,6 +368,7 @@ function currentValue(
   if (field === 'reportDailyChannelId') return settings.reportDailyChannelId;
   if (field === 'reportWeeklyChannelId') return settings.reportWeeklyChannelId;
   if (field === 'reportMonthlyChannelId') return settings.reportMonthlyChannelId;
+  if (field === 'verificationChannelId') return settings.verificationChannelId;
   if (field === 'verificationLogChannelId') return settings.verificationLogChannelId;
   return null;
 }
@@ -324,6 +380,7 @@ function displayValue(field: GuildSettingsField, value: string | null): string {
   if (
     field === 'announcementChannelId' ||
     field === 'overviewChannelId' ||
+    field === 'verificationChannelId' ||
     field === 'verificationLogChannelId' ||
     field.startsWith('report')
   ) {
@@ -346,7 +403,9 @@ function parseSetupCustomId(customId: string): { nonce: string; action: string }
   return { nonce, action };
 }
 
-async function permissionContext(interaction: ChatInputCommandInteraction | CommandComponentInteraction) {
+async function permissionContext(
+  interaction: ChatInputCommandInteraction | CommandComponentInteraction | ModalSubmitInteraction,
+) {
   return {
     guildId: interaction.guildId,
     memberPermissions: interaction.memberPermissions,
@@ -356,50 +415,213 @@ async function permissionContext(interaction: ChatInputCommandInteraction | Comm
   };
 }
 
+function channelValue(value: string | null | undefined): string {
+  return value === null || value === undefined ? 'Not configured' : `<#${value}>`;
+}
+
+function roleValue(value: string | null | undefined): string {
+  return value === null || value === undefined ? 'Not configured' : `<@&${value}>`;
+}
+
+async function loadSetupExtras(guildId: string): Promise<GuildSettingsExtras> {
+  const [prefixes, clubs, rules] = await Promise.all([
+    listGuildClubNicknamePrefixes(guildId).catch(() => []),
+    getRegisteredClubs(guildId).catch(() => []),
+    listAutoRoleRules(guildId).catch(() => []),
+  ]);
+  const clubLabels = new Map(clubs.map((club) => [club.id, `${club.name} (#${club.tag})`]));
+  return {
+    clubPrefixes: prefixes
+      .map((entry) => ({
+        label: clubLabels.get(entry.clubId) ?? entry.clubId,
+        prefix: entry.prefix,
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label)),
+    autoRoleRuleCount: rules.length,
+  };
+}
+
 async function buildSetupRoot(nonce: string, guildId: string) {
-  const [settings, mappings] = await Promise.all([loadGuildSettings(guildId), listGuildRoleMappings(guildId)]);
-  const embed = new EmbedBuilder()
-    .setColor(EMBED_COLORS.neutral)
+  const [settings, mappings, extras] = await Promise.all([
+    loadGuildSettings(guildId),
+    listGuildRoleMappings(guildId),
+    loadSetupExtras(guildId),
+  ]);
+  const embed = buildSettingsViewEmbed(settings, mappings, extras)
     .setTitle('BrawlHub server setup')
     .setDescription(
       mdSection(
         'Overview',
         mdParagraphs(
           'Configure this Discord server’s BrawlHub integration.',
-          'Role mappings control which Discord roles grant BrawlHub permissions in this server (per-guild, not shared).',
+          'Choose a group below. Every setting is listed with its current value; complex settings show the command that owns them.',
         ),
       ),
-    )
-    .addFields(
-      {
-        name: 'Announcement channel',
-        value: settings.announcementChannelId ? `<#${settings.announcementChannelId}>` : 'Not configured',
-        inline: true,
-      },
-      {
-        name: 'Verified role',
-        value: settings.verifiedRoleId ? `<@&${settings.verifiedRoleId}>` : 'Not configured',
-        inline: true,
-      },
-      { name: 'Role mappings', value: mappings.length === 0 ? 'None configured' : `${mappings.length} configured`, inline: true },
     );
 
   const menu = new StringSelectMenuBuilder()
     .setCustomId(setupCustomId(nonce, 'menu'))
-    .setPlaceholder('Choose what to configure…')
+    .setPlaceholder('Choose a settings group…')
     .addOptions(
-      { label: 'View current settings', value: 'view', description: 'Show settings and role mappings' },
-      { label: 'Manage role mappings', value: 'role_mappings', description: 'Map Discord roles to BrawlHub roles' },
-      { label: 'Set/clear announcement channel', value: 'announcement_channel', description: 'Sync/notification channel' },
-      { label: 'Set/clear verified role', value: 'verified_role', description: 'Role for verified members' },
-      { label: 'Set/clear unverified role', value: 'unverified_role', description: 'Role for unverified members' },
-      { label: 'Set/clear verification log channel', value: 'verification_log_channel', description: 'Channel for verification notices' },
+      {
+        label: 'Channels',
+        value: 'group_channels',
+        description: 'Announcement, overview, reports and inactivity',
+      },
+      {
+        label: 'Roles',
+        value: 'group_roles',
+        description: 'Verified, unverified, mappings, ranked and club-rank roles',
+      },
+      {
+        label: 'Reports & overview',
+        value: 'group_reports',
+        description: 'Overview sections and inactivity threshold',
+      },
+      {
+        label: 'Verification',
+        value: 'group_verification',
+        description: 'Verification channel and log channel',
+      },
+      {
+        label: 'Automation & nicknames',
+        value: 'group_automation',
+        description: 'Nickname sync and prefixes, auto-role rules',
+      },
+      {
+        label: 'View current settings',
+        value: 'view',
+        description: 'Show every setting and role mapping',
+      },
       { label: 'Close', value: 'close', description: 'Close this setup menu' },
     );
 
   return {
     embeds: [embed],
     components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)],
+    allowedMentions: { parse: [] as const },
+  };
+}
+
+interface SetupGroupOption {
+  readonly label: string;
+  readonly value: string;
+  readonly description: string;
+}
+
+const SETUP_GROUPS: Readonly<
+  Record<SetupGroup, { readonly title: string; readonly description: string; readonly options: readonly SetupGroupOption[] }>
+> = {
+  channels: {
+    title: 'Channel settings',
+    description: 'Announcement, overview, scheduled reports and the inactivity digest channel.',
+    options: [
+      { label: 'Announcement channel', value: 'announcement_channel', description: 'BrawlHub announcements' },
+      { label: 'Overview channel', value: 'overview_channel', description: 'Auto-updating club overview' },
+      { label: 'Daily report channel', value: 'daily_report', description: 'Scheduled daily club report' },
+      { label: 'Weekly report channel', value: 'weekly_report', description: 'Scheduled weekly club report' },
+      { label: 'Monthly report channel', value: 'monthly_report', description: 'Scheduled monthly club report' },
+      { label: 'Inactivity digest channel', value: 'inactivity_channel', description: 'Where inactivity reports are posted' },
+      { label: 'Back to setup', value: 'back', description: 'Return to the setup menu' },
+    ],
+  },
+  roles: {
+    title: 'Role settings',
+    description: 'Verified/unverified roles, permission mappings and automatic role assignments.',
+    options: [
+      { label: 'Role mappings', value: 'role_mappings', description: 'Map Discord roles to BrawlHub permissions' },
+      { label: 'Verified role', value: 'verified_role', description: 'Role for verified members' },
+      { label: 'Unverified role', value: 'unverified_role', description: 'Role for unverified members' },
+      { label: 'Ranked tier roles', value: 'ranked_roles', description: 'Roles assigned from official ranked tiers' },
+      { label: 'Club-rank roles', value: 'club_roles', description: 'President, vice president and senior roles' },
+      { label: 'Back to setup', value: 'back', description: 'Return to the setup menu' },
+    ],
+  },
+  reports: {
+    title: 'Report settings',
+    description: 'Choose the sections shown in the overview and the inactivity threshold.',
+    options: [
+      { label: 'Overview sections', value: 'overview_fields', description: 'Fields shown in the club overview' },
+      { label: 'Inactivity threshold', value: 'inactivity_days', description: 'Days before a member is inactive' },
+      { label: 'Back to setup', value: 'back', description: 'Return to the setup menu' },
+    ],
+  },
+  verification: {
+    title: 'Verification settings',
+    description: 'Where verification is offered and where verification results are logged.',
+    options: [
+      { label: 'Verification channel', value: 'verification_channel', description: 'Channel with the verification message' },
+      { label: 'Verification log channel', value: 'verification_log_channel', description: 'Channel for verification notices' },
+      { label: 'Verified role', value: 'verified_role', description: 'Role for verified members' },
+      { label: 'Unverified role', value: 'unverified_role', description: 'Role for unverified members' },
+      { label: 'Back to setup', value: 'back', description: 'Return to the setup menu' },
+    ],
+  },
+  automation: {
+    title: 'Automation and nicknames',
+    description: 'Automatic nicknames and declarative auto roles.',
+    options: [
+      { label: 'Nickname sync', value: 'nickname_sync', description: 'Enable or disable automatic nicknames' },
+      { label: 'Default nickname prefix', value: 'nickname_prefix', description: 'Server-wide prefix and edit command' },
+      { label: 'Club nickname prefixes', value: 'club_prefixes', description: 'Per-club prefix overrides' },
+      { label: 'Auto-role rules', value: 'auto_roles', description: 'View the configured rule count and edit command' },
+      { label: 'Back to setup', value: 'back', description: 'Return to the setup menu' },
+    ],
+  },
+};
+
+function buildGroupView(nonce: string, group: SetupGroup) {
+  const definition = SETUP_GROUPS[group];
+  const menu = new StringSelectMenuBuilder()
+    .setCustomId(setupCustomId(nonce, `group_menu:${group}`))
+    .setPlaceholder('Choose a setting…')
+    .addOptions(definition.options.map((option) => ({ ...option })));
+  const back = new ButtonBuilder()
+    .setCustomId(setupCustomId(nonce, 'back'))
+    .setLabel('Back to setup')
+    .setStyle(ButtonStyle.Secondary);
+  return {
+    embeds: [
+      new EmbedBuilder()
+        .setColor(EMBED_COLORS.neutral)
+        .setTitle(definition.title)
+        .setDescription(definition.description),
+    ],
+    components: [
+      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu),
+      new ActionRowBuilder<ButtonBuilder>().addComponents(back),
+    ],
+    allowedMentions: { parse: [] as const },
+  };
+}
+
+function buildInfoView(
+  nonce: string,
+  title: string,
+  description: string,
+  fields: readonly { readonly name: string; readonly value: string; readonly inline?: boolean }[] = [],
+  backAction = 'back',
+) {
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLORS.neutral)
+    .setTitle(title)
+    .setDescription(description);
+  if (fields.length > 0) {
+    embed.addFields(
+      ...fields.slice(0, 25).map((field) => ({
+        name: field.name,
+        value: field.value.slice(0, 1024),
+        inline: field.inline ?? false,
+      })),
+    );
+  }
+  const back = new ButtonBuilder()
+    .setCustomId(setupCustomId(nonce, backAction))
+    .setLabel('Back')
+    .setStyle(ButtonStyle.Secondary);
+  return {
+    embeds: [embed],
+    components: [new ActionRowBuilder<ButtonBuilder>().addComponents(back)],
     allowedMentions: { parse: [] as const },
   };
 }
@@ -422,7 +644,14 @@ async function buildRoleMappingsView(nonce: string, guildId: string, notice?: st
   };
 }
 
-function buildChannelPickView(nonce: string, title: string, description: string, action: string, clearAction: string) {
+function buildChannelPickView(
+  nonce: string,
+  title: string,
+  description: string,
+  action: string,
+  clearAction: string,
+  backAction = 'back',
+) {
   const select = new ChannelSelectMenuBuilder()
     .setCustomId(setupCustomId(nonce, action))
     .setPlaceholder('Select a text channel…')
@@ -432,7 +661,7 @@ function buildChannelPickView(nonce: string, title: string, description: string,
     .setLabel('Clear')
     .setStyle(ButtonStyle.Danger);
   const back = new ButtonBuilder()
-    .setCustomId(setupCustomId(nonce, 'back'))
+    .setCustomId(setupCustomId(nonce, backAction))
     .setLabel('Back')
     .setStyle(ButtonStyle.Secondary);
   return {
@@ -453,6 +682,7 @@ function buildRolePickView(
     selectAction: string;
     clearAction: string;
     placeholder: string;
+    backAction?: string;
   },
 ) {
   const select = new RoleSelectMenuBuilder()
@@ -463,7 +693,7 @@ function buildRolePickView(
     .setLabel('Clear')
     .setStyle(ButtonStyle.Danger);
   const back = new ButtonBuilder()
-    .setCustomId(setupCustomId(nonce, 'back'))
+    .setCustomId(setupCustomId(nonce, options.backAction ?? 'back'))
     .setLabel('Back')
     .setStyle(ButtonStyle.Secondary);
   return {
@@ -490,6 +720,7 @@ function buildVerifiedRolePickView(nonce: string, settings: Awaited<ReturnType<t
     selectAction: 'verified_role_select',
     clearAction: 'verified_role_clear',
     placeholder: 'Select the verified-member role…',
+    backAction: 'group_back:verification',
   });
 }
 
@@ -505,7 +736,488 @@ function buildUnverifiedRolePickView(nonce: string, settings: Awaited<ReturnType
     selectAction: 'unverified_role_select',
     clearAction: 'unverified_role_clear',
     placeholder: 'Select the unverified-member role…',
+    backAction: 'group_back:verification',
   });
+}
+
+async function buildRankedRolesView(nonce: string, guildId: string) {
+  const state = await loadGuildRankedRoleState(guildId);
+  return buildInfoView(
+    nonce,
+    'Ranked tier roles',
+    mdParagraphs(
+      'Roles assigned automatically from the verified main account’s stored official ranked tier.',
+      `Edit a tier with ${mdCode('/fn set')} or view the setup with ${mdCode('/fn list')}.`,
+    ),
+    [
+      {
+        name: 'Current tiers',
+        value: mdLabelLines(RANKED_TIERS.map((tier) => `${tier}: ${roleValue(state.mapping[tier])}`)),
+      },
+    ],
+    'group_back:roles',
+  );
+}
+
+async function buildClubRolesView(nonce: string, guildId: string) {
+  const state = await loadGuildClubRoleState(guildId);
+  return buildInfoView(
+    nonce,
+    'Club-rank roles',
+    mdParagraphs(
+      'Roles assigned automatically from each verified member’s current club rank.',
+      `Edit with ${mdCode('/fn club-roles set')} or view with ${mdCode('/fn club-roles view')}.`,
+    ),
+    [
+      {
+        name: 'Current ranks',
+        value: mdLabelLines(
+          CLUB_ROLE_RANKS.map((rank) => `${clubRoleLabel(rank)}: ${roleValue(state.mapping[rank])}`),
+        ),
+      },
+    ],
+    'group_back:roles',
+  );
+}
+
+async function buildAutoRolesView(nonce: string, guildId: string) {
+  const rules = await listAutoRoleRules(guildId);
+  const enabled = rules.filter((rule) => rule.enabled).length;
+  return buildInfoView(
+    nonce,
+    'Auto-role rules',
+    mdParagraphs(
+      'Declarative tier rules that assign or remove Discord roles from stored official data.',
+      `Edit rules with ${mdCode('/fn rules view')}.`,
+    ),
+    [
+      { name: 'Configured rules', value: String(rules.length), inline: true },
+      { name: 'Enabled rules', value: String(enabled), inline: true },
+    ],
+    'group_back:automation',
+  );
+}
+
+async function buildOverviewFieldsView(nonce: string, guildId: string) {
+  const settings = await loadGuildSettings(guildId);
+  const labels = settings.overviewFields
+    .map((field) => OVERVIEW_FIELD_LABELS[field] ?? field)
+    .filter((label): label is string => label !== undefined);
+  return buildInfoView(
+    nonce,
+    'Overview sections',
+    mdParagraphs(
+      'Choose which sections appear in the auto-updating club overview.',
+      `Edit with ${mdCode('/clubs fields')}.`,
+    ),
+    [{ name: 'Enabled sections', value: labels.length === 0 ? 'All defaults' : mdLabelLines(labels) }],
+    'group_back:reports',
+  );
+}
+
+async function buildInactivityView(nonce: string, guildId: string) {
+  const inactivity = await readInactivitySettings(guildId);
+  return buildInfoView(
+    nonce,
+    'Inactivity threshold',
+    mdParagraphs(
+      'Members inactive for this many days are listed in the scheduled digest.',
+      `Edit with ${mdCode('/settings inactivity')}.`,
+    ),
+    [
+      {
+        name: 'Threshold',
+        value: inactivity.days === null ? 'Disabled' : `${inactivity.days} day(s)`,
+        inline: true,
+      },
+      { name: 'Channel', value: channelValue(inactivity.channelId), inline: true },
+    ],
+    'group_back:reports',
+  );
+}
+
+async function buildNicknameSyncView(nonce: string, guildId: string) {
+  const settings = await loadGuildNicknameSettings(guildId);
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLORS.neutral)
+    .setTitle('Nickname sync')
+    .setDescription(
+      mdParagraphs(
+        `Current state: ${settings.enabled ? 'Enabled' : 'Disabled'}.`,
+        'Verified members receive a server nickname built from their linked player name and the applicable prefix.',
+      ),
+    );
+  const enable = new ButtonBuilder()
+    .setCustomId(setupCustomId(nonce, 'nickname_sync_enable'))
+    .setLabel('Enable')
+    .setStyle(ButtonStyle.Success)
+    .setDisabled(settings.enabled);
+  const disable = new ButtonBuilder()
+    .setCustomId(setupCustomId(nonce, 'nickname_sync_disable'))
+    .setLabel('Disable')
+    .setStyle(ButtonStyle.Danger)
+    .setDisabled(!settings.enabled);
+  const back = new ButtonBuilder()
+    .setCustomId(setupCustomId(nonce, 'group_back:automation'))
+    .setLabel('Back')
+    .setStyle(ButtonStyle.Secondary);
+  return {
+    embeds: [embed],
+    components: [new ActionRowBuilder<ButtonBuilder>().addComponents(enable, disable, back)],
+    allowedMentions: { parse: [] as const },
+  };
+}
+
+async function buildNicknamePrefixView(nonce: string, guildId: string) {
+  const settings = await loadGuildNicknameSettings(guildId);
+  return buildInfoView(
+    nonce,
+    'Default nickname prefix',
+    mdParagraphs(
+      'The server-wide prefix is used when the verified main’s current club has no override.',
+      `Set it with ${mdCode('/fn nickname set prefix:[TAG]')} or clear it with ${mdCode('/fn nickname clear')}.`,
+    ),
+    [
+      {
+        name: 'Current default',
+        value: settings.prefix === null ? 'None (player name only)' : mdCode(settings.prefix),
+        inline: true,
+      },
+      {
+        name: 'Format',
+        value: mdCode(settings.prefix === null ? 'PlayerName' : `${settings.prefix} PlayerName`),
+        inline: true,
+      },
+    ],
+    'group_back:automation',
+  );
+}
+
+async function buildClubPrefixPickView(nonce: string, guildId: string) {
+  const [clubs, prefixes] = await Promise.all([
+    getRegisteredClubs(guildId),
+    listGuildClubNicknamePrefixes(guildId),
+  ]);
+  if (clubs.length === 0) {
+    return buildInfoView(
+      nonce,
+      'Club nickname prefixes',
+      mdParagraphs(
+        'No clubs are registered in this server yet.',
+        `Register a club with ${mdCode('/clubs register')} before setting a club prefix.`,
+      ),
+      [],
+      'group_back:automation',
+    );
+  }
+  const prefixByClub = new Map(prefixes.map((entry) => [entry.clubId, entry.prefix]));
+  const currentPrefixes = clubs
+    .map((club) => {
+      const prefix = prefixByClub.get(club.id);
+      return `${club.name} (${mdCode(`#${club.tag}`)}): ${
+        prefix === undefined ? 'server default' : mdCode(prefix)
+      }`;
+    })
+    .join('\n')
+    .slice(0, 1024);
+  const select = new StringSelectMenuBuilder()
+    .setCustomId(setupCustomId(nonce, 'club_prefix_select'))
+    .setPlaceholder('Select a registered club…')
+    .addOptions(
+      clubs.slice(0, 25).map((club) => ({
+        label: `${club.name} (#${club.tag})`.slice(0, 100),
+        value: club.id,
+        description: (prefixByClub.get(club.id) ?? 'Server default').slice(0, 100),
+      })),
+    );
+  const back = new ButtonBuilder()
+    .setCustomId(setupCustomId(nonce, 'group_back:automation'))
+    .setLabel('Back')
+    .setStyle(ButtonStyle.Secondary);
+  return {
+    embeds: [
+      new EmbedBuilder()
+        .setColor(EMBED_COLORS.neutral)
+        .setTitle('Club nickname prefixes')
+        .setDescription(
+          mdParagraphs(
+            'A club prefix overrides the server default for verified members whose current main is in that club.',
+            'Select a club to set or clear its prefix. Clubs without an override use the server default.',
+            ...(clubs.length > 25
+              ? [
+                  'The picker shows the first 25 clubs. Use `/fn nickname set club:<club>` or `/fn nickname clear club:<club>` for any other registered club.',
+                ]
+              : []),
+          ),
+        )
+        .addFields({ name: 'Current prefixes', value: currentPrefixes }),
+    ],
+    components: [
+      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(select),
+      new ActionRowBuilder<ButtonBuilder>().addComponents(back),
+    ],
+    allowedMentions: { parse: [] as const },
+  };
+}
+
+async function buildClubPrefixEditView(nonce: string, guildId: string, clubId: string) {
+  const [clubs, current] = await Promise.all([
+    getRegisteredClubs(guildId),
+    loadClubNicknamePrefix(guildId, clubId),
+  ]);
+  const club = clubs.find((candidate) => candidate.id === clubId);
+  if (club === undefined) {
+    return buildInfoView(
+      nonce,
+      'Club nickname prefix',
+      'That club is no longer registered to this server.',
+      [],
+      'group_back:automation',
+    );
+  }
+  const set = new ButtonBuilder()
+    .setCustomId(setupCustomId(nonce, `club_prefix_set:${club.id}`))
+    .setLabel(current === null ? 'Set prefix' : 'Change prefix')
+    .setStyle(ButtonStyle.Primary);
+  const clear = new ButtonBuilder()
+    .setCustomId(setupCustomId(nonce, `club_prefix_clear:${club.id}`))
+    .setLabel('Clear prefix')
+    .setStyle(ButtonStyle.Danger)
+    .setDisabled(current === null);
+  const back = new ButtonBuilder()
+    .setCustomId(setupCustomId(nonce, 'club_prefix_list'))
+    .setLabel('Back')
+    .setStyle(ButtonStyle.Secondary);
+  return {
+    embeds: [
+      new EmbedBuilder()
+        .setColor(EMBED_COLORS.neutral)
+        .setTitle(`${club.name} (#${club.tag}) nickname prefix`)
+        .setDescription(
+          mdLabelLines([
+            `Current: ${current === null ? 'Server default' : mdCode(current)}.`,
+            `Format: ${mdCode(current === null ? 'PlayerName' : `${current} PlayerName`)}.`,
+          ]),
+        ),
+    ],
+    components: [new ActionRowBuilder<ButtonBuilder>().addComponents(set, clear, back)],
+    allowedMentions: { parse: [] as const },
+  };
+}
+
+function buildClubPrefixModal(nonce: string, clubId: string, current: string | null) {
+  const input = new TextInputBuilder()
+    .setCustomId('prefix')
+    .setLabel('Prefix (1–16 characters)')
+    .setStyle(TextInputStyle.Short)
+    .setMinLength(1)
+    .setMaxLength(16)
+    .setRequired(true)
+    .setPlaceholder('[TAG]');
+  if (current !== null) input.setValue(current);
+  return new ModalBuilder()
+    .setCustomId(`${COMMAND_NAME}:modal:${nonce}:club_prefix:${clubId}`)
+    .setTitle('Club nickname prefix')
+    .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(input));
+}
+
+/** Shared "open one setting" behavior for the grouped setup menu. */
+async function openSetupGroupChoice(
+  interaction: CommandComponentInteraction,
+  session: SetupSession,
+  nonce: string,
+  guildId: string,
+  choice: string,
+): Promise<void> {
+  if (choice === 'back') {
+    session.step = { kind: 'root' };
+    await interaction.editReply(await buildSetupRoot(nonce, guildId));
+    return;
+  }
+
+  const settings = await loadGuildSettings(guildId);
+  const backTo = (group: SetupGroup) => `group_back:${group}`;
+
+  if (choice === 'role_mappings') {
+    session.step = { kind: 'role_mappings' };
+    await interaction.editReply(await buildRoleMappingsView(nonce, guildId));
+    return;
+  }
+  if (choice === 'verified_role') {
+    session.step = { kind: 'verified_role' };
+    await interaction.editReply(buildVerifiedRolePickView(nonce, settings));
+    return;
+  }
+  if (choice === 'unverified_role') {
+    session.step = { kind: 'unverified_role' };
+    await interaction.editReply(buildUnverifiedRolePickView(nonce, settings));
+    return;
+  }
+  if (choice === 'announcement_channel') {
+    session.step = { kind: 'announcement_channel' };
+    await interaction.editReply(
+      buildChannelPickView(
+        nonce,
+        'Announcement channel',
+        mdParagraphs(
+          mdLabelLines([`Current: ${channelValue(settings.announcementChannelId)}.`]),
+          'Select a text channel for BrawlHub announcements, or clear it.',
+        ),
+        'announcement_select',
+        'announcement_clear',
+        backTo('channels'),
+      ),
+    );
+    return;
+  }
+  if (choice === 'overview_channel') {
+    session.step = { kind: 'overview_channel' };
+    await interaction.editReply(
+      buildChannelPickView(
+        nonce,
+        'Overview channel',
+        mdParagraphs(
+          mdLabelLines([`Current: ${channelValue(settings.overviewChannelId)}.`]),
+          'Select the channel that receives the auto-updating club overview, or clear it.',
+        ),
+        'overview_select',
+        'overview_clear',
+        backTo('channels'),
+      ),
+    );
+    return;
+  }
+  if (choice === 'daily_report' || choice === 'weekly_report' || choice === 'monthly_report') {
+    const reportType = choice.slice(0, choice.indexOf('_')) as ReportType;
+    const field = reportField(reportType);
+    session.step = { kind: 'report_channel', reportType };
+    await interaction.editReply(
+      buildChannelPickView(
+        nonce,
+        `${reportType[0]!.toUpperCase()}${reportType.slice(1)} report channel`,
+        mdParagraphs(
+          mdLabelLines([`Current: ${channelValue(currentValue(settings, field))}.`]),
+          `Select the channel that receives the ${reportType} club report, or clear it to use the overview channel.`,
+        ),
+        `report_select:${reportType}`,
+        `report_clear:${reportType}`,
+        backTo('channels'),
+      ),
+    );
+    return;
+  }
+  if (choice === 'inactivity_channel') {
+    const inactivity = await readInactivitySettings(guildId);
+    session.step = { kind: 'inactivity_channel' };
+    await interaction.editReply(
+      buildChannelPickView(
+        nonce,
+        'Inactivity digest channel',
+        mdParagraphs(
+          mdLabelLines([`Current: ${channelValue(inactivity.channelId)}.`]),
+          'Select where the inactivity digest is posted, or clear it to fall back to the overview channel.',
+        ),
+        'inactivity_channel_select',
+        'inactivity_channel_clear',
+        backTo('channels'),
+      ),
+    );
+    return;
+  }
+  if (choice === 'verification_channel') {
+    session.step = { kind: 'verification_channel' };
+    await interaction.editReply(
+      buildChannelPickView(
+        nonce,
+        'Verification channel',
+        mdParagraphs(
+          mdLabelLines([`Current: ${channelValue(settings.verificationChannelId)}.`]),
+          'Select the channel where the verification message is posted, or clear it.',
+        ),
+        'verification_channel_select',
+        'verification_channel_clear',
+        backTo('verification'),
+      ),
+    );
+    return;
+  }
+  if (choice === 'verification_log_channel') {
+    session.step = { kind: 'verification_log_channel' };
+    await interaction.editReply(
+      buildChannelPickView(
+        nonce,
+        'Verification log channel',
+        mdParagraphs(
+          mdLabelLines([`Current: ${channelValue(settings.verificationLogChannelId)}.`]),
+          'Select a text channel for verification notices, or clear it.',
+        ),
+        'verification_log_select',
+        'verification_log_clear',
+        backTo('verification'),
+      ),
+    );
+    return;
+  }
+  if (choice === 'ranked_roles') {
+    session.step = { kind: 'ranked_roles' };
+    await interaction.editReply(await buildRankedRolesView(nonce, guildId));
+    return;
+  }
+  if (choice === 'club_roles') {
+    session.step = { kind: 'club_roles' };
+    await interaction.editReply(await buildClubRolesView(nonce, guildId));
+    return;
+  }
+  if (choice === 'auto_roles') {
+    session.step = { kind: 'auto_roles' };
+    await interaction.editReply(await buildAutoRolesView(nonce, guildId));
+    return;
+  }
+  if (choice === 'overview_fields') {
+    session.step = { kind: 'overview_fields' };
+    await interaction.editReply(await buildOverviewFieldsView(nonce, guildId));
+    return;
+  }
+  if (choice === 'inactivity_days') {
+    session.step = { kind: 'inactivity_days' };
+    await interaction.editReply(await buildInactivityView(nonce, guildId));
+    return;
+  }
+  if (choice === 'nickname_sync') {
+    session.step = { kind: 'nickname_sync' };
+    await interaction.editReply(await buildNicknameSyncView(nonce, guildId));
+    return;
+  }
+  if (choice === 'nickname_prefix') {
+    session.step = { kind: 'nickname_prefix' };
+    await interaction.editReply(await buildNicknamePrefixView(nonce, guildId));
+    return;
+  }
+  if (choice === 'club_prefixes') {
+    session.step = { kind: 'club_prefix_pick' };
+    await interaction.editReply(await buildClubPrefixPickView(nonce, guildId));
+    return;
+  }
+
+  session.step = { kind: 'root' };
+  await interaction.editReply(await buildSetupRoot(nonce, guildId));
+}
+
+function updatedSettingsResponse(
+  nonce: string,
+  updated: Awaited<ReturnType<typeof updateGuildSettings>>,
+  fields: readonly string[],
+  backAction: string,
+) {
+  const back = new ButtonBuilder()
+    .setCustomId(setupCustomId(nonce, backAction))
+    .setLabel('Back')
+    .setStyle(ButtonStyle.Secondary);
+  return {
+    embeds: [buildSettingsUpdatedEmbed(updated, fields)],
+    components: [new ActionRowBuilder<ButtonBuilder>().addComponents(back)],
+    allowedMentions: { parse: [] as const },
+  };
 }
 
 async function startChange(
@@ -556,9 +1268,13 @@ export async function handleSettings(interaction: ChatInputCommandInteraction): 
       const guildId = requireGuildId(interaction);
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       await requireGlobalPermission(interaction.user.id, 'clubs:write', await permissionContext(interaction));
-      const [settings, mappings] = await Promise.all([loadGuildSettings(guildId), listGuildRoleMappings(guildId)]);
+      const [settings, mappings, extras] = await Promise.all([
+        loadGuildSettings(guildId),
+        listGuildRoleMappings(guildId),
+        loadSetupExtras(guildId),
+      ]);
       await interaction.editReply({
-        embeds: [buildSettingsViewEmbed(settings, mappings)],
+        embeds: [buildSettingsViewEmbed(settings, mappings, extras)],
         allowedMentions: { parse: [] },
       });
       return;
@@ -766,11 +1482,21 @@ async function handleSetupInteraction(interaction: CommandComponentInteraction):
     return true;
   }
 
+  const guildId = session.guildId;
+  const { action } = parsed;
+
+  // Modals cannot be shown after deferUpdate, so handle the entry button first.
+  if (action.startsWith('club_prefix_set:')) {
+    const clubId = action.slice('club_prefix_set:'.length);
+    await requireGlobalPermission(interaction.user.id, 'clubs:write', await permissionContext(interaction));
+    const current = await loadClubNicknamePrefix(guildId, clubId);
+    await interaction.showModal(buildClubPrefixModal(parsed.nonce, clubId, current));
+    return true;
+  }
+
   await interaction.deferUpdate();
   const actor = await requireGlobalPermission(interaction.user.id, 'clubs:write', await permissionContext(interaction));
-  const guildId = session.guildId;
 
-  const { action } = parsed;
   if (action === 'back') {
     session.step = { kind: 'root' };
     await interaction.editReply(await buildSetupRoot(parsed.nonce, guildId));
@@ -778,75 +1504,58 @@ async function handleSetupInteraction(interaction: CommandComponentInteraction):
   }
 
   if (action === 'menu' && interaction.isStringSelectMenu()) {
-    const choice = interaction.values[0];
+    const choice = interaction.values[0] ?? '';
     if (choice === 'close') {
       setupSessions.delete(parsed.nonce);
       await interaction.editReply({ content: 'Setup menu closed.', embeds: [], components: [] });
       return true;
     }
     if (choice === 'view') {
-      const [settings, mappings] = await Promise.all([loadGuildSettings(guildId), listGuildRoleMappings(guildId)]);
+      const [settings, mappings, extras] = await Promise.all([
+        loadGuildSettings(guildId),
+        listGuildRoleMappings(guildId),
+        loadSetupExtras(guildId),
+      ]);
       const back = new ButtonBuilder().setCustomId(setupCustomId(parsed.nonce, 'back')).setLabel('Back').setStyle(ButtonStyle.Secondary);
       await interaction.editReply({
-        embeds: [buildSettingsViewEmbed(settings, mappings)],
+        embeds: [buildSettingsViewEmbed(settings, mappings, extras)],
         components: [new ActionRowBuilder<ButtonBuilder>().addComponents(back)],
         allowedMentions: { parse: [] },
       });
       return true;
     }
-    if (choice === 'role_mappings') {
-      session.step = { kind: 'role_mappings' };
-      await interaction.editReply(await buildRoleMappingsView(parsed.nonce, guildId));
+    if (choice.startsWith('group_')) {
+      const group = choice.slice('group_'.length) as SetupGroup;
+      if (group in SETUP_GROUPS) {
+        session.step = { kind: 'group', group };
+        await interaction.editReply(buildGroupView(parsed.nonce, group));
+        return true;
+      }
+    }
+    if (choice === 'back') {
+      session.step = { kind: 'root' };
+      await interaction.editReply(await buildSetupRoot(parsed.nonce, guildId));
       return true;
     }
-    if (choice === 'announcement_channel') {
-      session.step = { kind: 'announcement_channel' };
-      const settings = await loadGuildSettings(guildId);
-      await interaction.editReply(
-        buildChannelPickView(
-          parsed.nonce,
-          'Announcement channel',
-          mdParagraphs(
-            mdLabelLines([
-              `Current: ${settings.announcementChannelId ? `<#${settings.announcementChannelId}>` : 'Not configured'}.`,
-            ]),
-            'Select a text channel for BrawlHub announcements, or clear it.',
-          ),
-          'announcement_select',
-          'announcement_clear',
-        ),
-      );
+    await openSetupGroupChoice(interaction, session, parsed.nonce, guildId, choice);
+    return true;
+  }
+
+  if (action.startsWith('group_menu:') && interaction.isStringSelectMenu()) {
+    const group = action.slice('group_menu:'.length) as SetupGroup;
+    if (group in SETUP_GROUPS) {
+      session.step = { kind: 'group', group };
+      const choice = interaction.values[0] ?? '';
+      await openSetupGroupChoice(interaction, session, parsed.nonce, guildId, choice);
       return true;
     }
-    if (choice === 'verified_role') {
-      session.step = { kind: 'verified_role' };
-      const settings = await loadGuildSettings(guildId);
-      await interaction.editReply(buildVerifiedRolePickView(parsed.nonce, settings));
-      return true;
-    }
-    if (choice === 'unverified_role') {
-      session.step = { kind: 'unverified_role' };
-      const settings = await loadGuildSettings(guildId);
-      await interaction.editReply(buildUnverifiedRolePickView(parsed.nonce, settings));
-      return true;
-    }
-    if (choice === 'verification_log_channel') {
-      session.step = { kind: 'verification_log_channel' };
-      const settings = await loadGuildSettings(guildId);
-      await interaction.editReply(
-        buildChannelPickView(
-          parsed.nonce,
-          'Verification log channel',
-          mdParagraphs(
-            mdLabelLines([
-              `Current: ${settings.verificationLogChannelId ? `<#${settings.verificationLogChannelId}>` : 'Not configured'}.`,
-            ]),
-            'Select a text channel for verification notices, or clear it.',
-          ),
-          'verification_log_select',
-          'verification_log_clear',
-        ),
-      );
+  }
+
+  if (action.startsWith('group_back:')) {
+    const group = action.slice('group_back:'.length) as SetupGroup;
+    if (group in SETUP_GROUPS) {
+      session.step = { kind: 'group', group };
+      await interaction.editReply(buildGroupView(parsed.nonce, group));
       return true;
     }
   }
@@ -1015,9 +1724,171 @@ async function handleSetupInteraction(interaction: CommandComponentInteraction):
     return true;
   }
 
+  if (action === 'overview_select' && interaction.isChannelSelectMenu()) {
+    const channelId = interaction.values[0];
+    if (!channelId) return true;
+    const updated = await updateGuildSettings({ actor, guildId, field: 'overviewChannelId', value: channelId });
+    await interaction.editReply(
+      updatedSettingsResponse(parsed.nonce, updated, ['overviewChannelId'], 'group_back:channels'),
+    );
+    return true;
+  }
+  if (action === 'overview_clear' && interaction.isButton()) {
+    const updated = await updateGuildSettings({ actor, guildId, field: 'overviewChannelId', value: null });
+    await interaction.editReply(
+      updatedSettingsResponse(parsed.nonce, updated, ['overviewChannelId'], 'group_back:channels'),
+    );
+    return true;
+  }
+
+  if (action.startsWith('report_select:') && interaction.isChannelSelectMenu()) {
+    const reportType = action.slice('report_select:'.length);
+    const field = reportField(reportType);
+    const channelId = interaction.values[0];
+    if (!channelId) return true;
+    const updated = await updateGuildSettings({ actor, guildId, field, value: channelId });
+    await interaction.editReply(updatedSettingsResponse(parsed.nonce, updated, [field], 'group_back:channels'));
+    return true;
+  }
+  if (action.startsWith('report_clear:') && interaction.isButton()) {
+    const reportType = action.slice('report_clear:'.length);
+    const field = reportField(reportType);
+    const updated = await updateGuildSettings({ actor, guildId, field, value: null });
+    await interaction.editReply(updatedSettingsResponse(parsed.nonce, updated, [field], 'group_back:channels'));
+    return true;
+  }
+
+  if (action === 'inactivity_channel_select' && interaction.isChannelSelectMenu()) {
+    const channelId = interaction.values[0];
+    if (!channelId) return true;
+    const current = await readInactivitySettings(guildId);
+    await updateInactivitySettings({ guildId, days: current.days, channelId, actor });
+    await interaction.editReply(await buildInactivityView(parsed.nonce, guildId));
+    return true;
+  }
+  if (action === 'inactivity_channel_clear' && interaction.isButton()) {
+    const current = await readInactivitySettings(guildId);
+    await updateInactivitySettings({ guildId, days: current.days, channelId: null, actor });
+    await interaction.editReply(await buildInactivityView(parsed.nonce, guildId));
+    return true;
+  }
+
+  if (action === 'verification_channel_select' && interaction.isChannelSelectMenu()) {
+    const channelId = interaction.values[0];
+    if (!channelId) return true;
+    const updated = await updateGuildSettings({ actor, guildId, field: 'verificationChannelId', value: channelId });
+    await interaction.editReply(
+      updatedSettingsResponse(parsed.nonce, updated, ['verificationChannelId'], 'group_back:verification'),
+    );
+    return true;
+  }
+  if (action === 'verification_channel_clear' && interaction.isButton()) {
+    const updated = await updateGuildSettings({ actor, guildId, field: 'verificationChannelId', value: null });
+    await interaction.editReply(
+      updatedSettingsResponse(parsed.nonce, updated, ['verificationChannelId'], 'group_back:verification'),
+    );
+    return true;
+  }
+
+  if (action === 'nickname_sync_enable' && interaction.isButton()) {
+    await saveGuildNicknameSettings({ guildId, actor, enabled: true });
+    await interaction.editReply(await buildNicknameSyncView(parsed.nonce, guildId));
+    return true;
+  }
+  if (action === 'nickname_sync_disable' && interaction.isButton()) {
+    await saveGuildNicknameSettings({ guildId, actor, enabled: false });
+    await interaction.editReply(await buildNicknameSyncView(parsed.nonce, guildId));
+    return true;
+  }
+
+  if (action === 'club_prefix_select' && interaction.isStringSelectMenu()) {
+    const clubId = interaction.values[0];
+    if (!clubId) return true;
+    session.step = { kind: 'club_prefix_edit', clubId };
+    await interaction.editReply(await buildClubPrefixEditView(parsed.nonce, guildId, clubId));
+    return true;
+  }
+  if (action === 'club_prefix_list' && interaction.isButton()) {
+    session.step = { kind: 'club_prefix_pick' };
+    await interaction.editReply(await buildClubPrefixPickView(parsed.nonce, guildId));
+    return true;
+  }
+  if (action.startsWith('club_prefix_clear:') && interaction.isButton()) {
+    const clubId = action.slice('club_prefix_clear:'.length);
+    await saveClubNicknamePrefix({ guildId, clubId, prefix: null, actor });
+    await refreshClubNicknamesForSettings(interaction, guildId, clubId);
+    session.step = { kind: 'club_prefix_edit', clubId };
+    await interaction.editReply(await buildClubPrefixEditView(parsed.nonce, guildId, clubId));
+    return true;
+  }
+
   // Fallback: unknown action, return to root
   session.step = { kind: 'root' };
   await interaction.editReply(await buildSetupRoot(parsed.nonce, guildId));
+  return true;
+}
+
+/** Refresh one club's managed nicknames without failing the settings action. */
+async function refreshClubNicknamesForSettings(
+  interaction: CommandComponentInteraction | ModalSubmitInteraction,
+  guildId: string,
+  clubId: string,
+): Promise<void> {
+  try {
+    const summary = await refreshNicknamesForClub(interaction.client, guildId, clubId);
+    logger.info('Refreshed nicknames after club prefix change', {
+      guildId,
+      clubId,
+      members: summary.members,
+      updated: summary.updated,
+      failures: summary.failures,
+    });
+  } catch (error) {
+    logger.warn('Could not refresh nicknames after club prefix change', {
+      guildId,
+      clubId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
+ * Modal handler for the per-club nickname prefix step. The modal id carries the
+ * setup nonce and club id, so the normal permission checks and session TTL apply.
+ */
+export async function handleSettingsModal(interaction: ModalSubmitInteraction): Promise<boolean> {
+  const match = /^settings:modal:([^:]+):club_prefix:(.+)$/.exec(interaction.customId);
+  if (match === null) return false;
+  const nonce = match[1]!;
+  const clubId = match[2]!;
+  const session = getSetupSession(nonce, interaction.user.id);
+  if (session === null) {
+    await interaction.reply({
+      content: 'This setup session has expired. Run `/settings setup` again.',
+      flags: MessageFlags.Ephemeral,
+    });
+    return true;
+  }
+  if (interaction.guildId === null) {
+    await interaction.reply({ content: NO_GUILD_MESSAGE, flags: MessageFlags.Ephemeral });
+    return true;
+  }
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  try {
+    const actor = await requireGlobalPermission(interaction.user.id, 'clubs:write', {
+      guildId: interaction.guildId,
+      memberPermissions: interaction.memberPermissions,
+      memberRoleIds: getInteractionMemberRoleIds(interaction.member),
+      isGuildOwner: interaction.guild?.ownerId === interaction.user.id,
+      discordUsername: interaction.user.username,
+    });
+    const prefix = interaction.fields.getTextInputValue('prefix');
+    await saveClubNicknamePrefix({ guildId: session.guildId, clubId, prefix, actor });
+    await refreshClubNicknamesForSettings(interaction, session.guildId, clubId);
+    await interaction.editReply(await buildClubPrefixEditView(nonce, session.guildId, clubId));
+  } catch (error) {
+    await replyAdminError(interaction, error);
+  }
   return true;
 }
 

@@ -143,11 +143,17 @@ describe('Option 3 registry contract', () => {
   });
 
   it('gives every folded command with autocomplete a matching anchor autocomplete handler', () => {
-    for (const name of ['clubs', 'me', 'player', 'members', 'verify']) {
+    for (const name of ['clubs', 'me', 'player', 'members', 'verify', 'fn']) {
       expect(commands.find((command) => command.data.name === name)?.autocomplete).toBeTypeOf(
         'function',
       );
     }
+  });
+
+  it('routes modal submissions to the /settings anchor', () => {
+    expect(
+      commands.find((command) => command.data.name === 'settings')?.handleModal,
+    ).toBeTypeOf('function');
   });
 
   it('exposes the low-risk folded panels on their destination anchors', () => {
@@ -472,6 +478,30 @@ describe('Option 3 anchor option preservation', () => {
     expect(optionNamed(tagSetOptions, 'user').type).toBe(6);
     expect(optionNamed(tagSetOptions, 'tag').required).toBe(true);
     expect(optionNamed(tagSetOptions, 'reason').required).toBe(false);
+  });
+
+  it('keeps the /fn nickname club options on the anchor', () => {
+    const nickname = optionNamed(optionsOf(fnAnchorData), 'nickname');
+    const set = optionNamed(nickname.options ?? [], 'set');
+    const clear = optionNamed(nickname.options ?? [], 'clear');
+
+    expect(optionNamed(set.options ?? [], 'prefix')).toMatchObject({
+      name: 'prefix',
+      required: true,
+      max_length: 16,
+    });
+    expect(optionNamed(set.options ?? [], 'club')).toMatchObject({
+      name: 'club',
+      required: false,
+      autocomplete: true,
+      max_length: 100,
+    });
+    expect(optionNamed(clear.options ?? [], 'club')).toMatchObject({
+      name: 'club',
+      required: false,
+      autocomplete: true,
+      max_length: 100,
+    });
   });
 
   it('builds the help anchor from the retired help, info, ping and staff commands', () => {

@@ -3,13 +3,18 @@ import type { Client, Guild, GuildMember } from 'discord.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   formatNickname,
+  listGuildClubNicknamePrefixes,
+  loadClubNicknamePrefix,
   loadGuildNicknameSettings,
   normalizePrefix,
   reconcileMemberNickname,
   refreshAllConfiguredNicknames,
   refreshGuildNicknames,
+  refreshNicknamesForClub,
   releaseManagedNicknamesAfterDisable,
+  resolveNicknamePrefix,
   resolveVerifiedGuildMain,
+  saveClubNicknamePrefix,
   selectEligibleGuildMains,
   syncMemberNickname,
   syncNicknameAfterVerification,
@@ -92,9 +97,20 @@ class FakeQuery {
     return this;
   }
 
+  insert(payload: Row): this {
+    this.operation = 'insert';
+    this.payload = payload;
+    return this;
+  }
+
   update(payload: Row): this {
     this.operation = 'update';
     this.payload = payload;
+    return this;
+  }
+
+  delete(): this {
+    this.operation = 'delete';
     return this;
   }
 
@@ -125,14 +141,27 @@ class FakeQuery {
       const keyFields =
         this.table === 'guild_managed_nicknames'
           ? (row: Row) => row['guild_id'] === payload['guild_id'] && row['discord_user_id'] === payload['discord_user_id']
-          : (row: Row) => row['guild_id'] === payload['guild_id'];
+          : this.table === 'guild_club_nickname_prefixes'
+            ? (row: Row) => row['guild_id'] === payload['guild_id'] && row['club_id'] === payload['club_id']
+            : (row: Row) => row['guild_id'] === payload['guild_id'];
       const index = rows.findIndex(keyFields);
       if (index >= 0) rows[index] = { ...rows[index], ...payload };
       else rows.push({ ...payload });
       return { data: { ...payload }, error: null };
     }
 
+    if (this.operation === 'insert') {
+      const payload = { ...(this.payload ?? {}) };
+      rows.push(payload);
+      return { data: payload, error: null };
+    }
+
     const selected = rows.filter((row) => matches(row, this.filters));
+    if (this.operation === 'delete') {
+      const remaining = rows.filter((row) => !matches(row, this.filters));
+      rows.splice(0, rows.length, ...remaining);
+      return { data: null, error: null };
+    }
     if (this.operation === 'update') {
       for (const row of selected) Object.assign(row, this.payload ?? {});
       return { data: null, error: null };
@@ -166,6 +195,7 @@ class FakeDb {
     readonly links?: Row[];
     readonly ledger?: Row[];
     readonly clubs?: Row[];
+    readonly clubPrefixes?: Row[];
     readonly memberships?: Row[];
     readonly rpcGuildId?: string;
     readonly rpcActiveGuilds?: string[];
@@ -181,9 +211,11 @@ class FakeDb {
             ? []
             : [{ ...init.settings }],
       clubs: (init.clubs ?? [{ id: 'club-1' }]).map((row) => ({ ...row })),
+      guild_club_nickname_prefixes: (init.clubPrefixes ?? []).map((row) => ({ ...row })),
       club_memberships: (init.memberships ?? [{ player_id: PLAYER_ID }]).map((row) => ({ ...row })),
       player_verifications: (init.links ?? []).map((row) => ({ ...row })),
       guild_managed_nicknames: (init.ledger ?? []).map((row) => ({ ...row })),
+      audit_logs: [],
     };
   }
 
@@ -1288,5 +1320,196 @@ describe('command-layer nickname hooks', () => {
       'Before Sync',
       RESTORE_REASON,
     );
+  });
+});
+
+const ACTOR = {
+  profileId: 'profile-1',
+  discordUserId: USER_ID,
+  globalRole: 'admin' as const,
+};
+
+function clubRow(overrides: Partial<Row> = {}): Row {
+  return {
+    id: 'club-1',
+    guild_id: GUILD_ID,
+    tag: '2UG9',
+    name: 'Alpha',
+    archived_at: null,
+    ...overrides,
+  };
+}
+
+function membershipRow(playerId: string, clubId: string): Row {
+  return {
+    player_id: playerId,
+    club_id: clubId,
+    valid_to: null,
+    valid_from: '2026-11-01T00:00:00.000Z',
+    club: { id: clubId, guild_id: GUILD_ID, archived_at: null },
+  };
+}
+
+describe('club nickname prefixes', () => {
+  it('lists only this guild prefix rows with normalized prefixes', async () => {
+    const db = new FakeDb({
+      clubPrefixes: [
+        { guild_id: GUILD_ID, club_id: 'club-1', prefix: '  [ALPHA]  ', updated_at: '2026-11-20T00:00:00.000Z' },
+        { guild_id: GUILD_ID, club_id: 'club-2', prefix: '   ', updated_at: null },
+        { guild_id: DISABLED_GUILD_ID, club_id: 'club-3', prefix: '[OTHER]', updated_at: null },
+      ],
+    });
+
+    const prefixes = await listGuildClubNicknamePrefixes(GUILD_ID, { db: db.client });
+
+    expect(prefixes).toEqual([
+      {
+        guildId: GUILD_ID,
+        clubId: 'club-1',
+        prefix: '[ALPHA]',
+        updatedAt: '2026-11-20T00:00:00.000Z',
+      },
+    ]);
+  });
+
+  it('loads one club prefix and falls back to null', async () => {
+    const db = new FakeDb({
+      clubPrefixes: [{ guild_id: GUILD_ID, club_id: 'club-1', prefix: '[ALPHA]', updated_at: null }],
+    });
+
+    expect(await loadClubNicknamePrefix(GUILD_ID, 'club-1', { db: db.client })).toBe('[ALPHA]');
+    expect(await loadClubNicknamePrefix(GUILD_ID, 'club-2', { db: db.client })).toBeNull();
+  });
+
+  it('prefers the club prefix, then the default, then the stored setting', () => {
+    const settings = { guildId: GUILD_ID, enabled: true, prefix: '[DEFAULT]' };
+    const context = {
+      defaultPrefix: '[DEFAULT]',
+      clubPrefixes: new Map([['club-1', '[ALPHA]']]),
+      playerClubIds: new Map([[PLAYER_ID, 'club-1']]),
+    };
+
+    expect(resolveNicknamePrefix({ playerId: PLAYER_ID }, settings, context)).toBe('[ALPHA]');
+    expect(resolveNicknamePrefix({ playerId: OTHER_PLAYER_ID }, settings, context)).toBe(
+      '[DEFAULT]',
+    );
+    expect(resolveNicknamePrefix({ playerId: PLAYER_ID }, settings, undefined)).toBe('[DEFAULT]');
+
+    const clubWithoutOverride = {
+      ...context,
+      playerClubIds: new Map([[PLAYER_ID, 'club-2']]),
+    };
+    expect(resolveNicknamePrefix({ playerId: PLAYER_ID }, settings, clubWithoutOverride)).toBe(
+      '[DEFAULT]',
+    );
+  });
+
+  it('uses the club prefix during a guild refresh', async () => {
+    const db = new FakeDb({
+      settings: settingsRow(),
+      links: [linkRow()],
+      memberships: [membershipRow(PLAYER_ID, 'club-1')],
+      clubs: [clubRow()],
+      clubPrefixes: [{ guild_id: GUILD_ID, club_id: 'club-1', prefix: '[ALPHA]', updated_at: null }],
+    });
+    const { guild, setNicknames } = fakeGuild({ [USER_ID]: { nickname: '[ABC] Alpha' } });
+
+    await refreshGuildNicknames(guild, { db: db.client });
+
+    expect(setNicknames[USER_ID]).toHaveBeenCalledWith('[ALPHA] Alpha', REASON);
+  });
+
+  it('saves a club prefix and audits the club details', async () => {
+    const db = new FakeDb({ clubs: [clubRow()] });
+
+    const saved = await saveClubNicknamePrefix(
+      { guildId: GUILD_ID, clubId: 'club-1', prefix: ' [ALPHA] ', actor: ACTOR },
+      { db: db.client },
+    );
+
+    expect(saved).toEqual({
+      guildId: GUILD_ID,
+      clubId: 'club-1',
+      prefix: '[ALPHA]',
+      updatedAt: null,
+    });
+    expect(db.tables['guild_club_nickname_prefixes']).toEqual([
+      expect.objectContaining({ guild_id: GUILD_ID, club_id: 'club-1', prefix: '[ALPHA]' }),
+    ]);
+    const audit = db.tables['audit_logs']?.[0];
+    expect(audit?.['action']).toBe('guild.club_nickname_prefix.updated');
+    expect(audit?.['details']).toMatchObject({
+      clubId: 'club-1',
+      clubTag: '2UG9',
+      clubName: 'Alpha',
+      nicknamePrefix: '[ALPHA]',
+    });
+  });
+
+  it('clears a club prefix and audits the club details', async () => {
+    const db = new FakeDb({
+      clubs: [clubRow()],
+      clubPrefixes: [{ guild_id: GUILD_ID, club_id: 'club-1', prefix: '[ALPHA]', updated_at: null }],
+    });
+
+    const saved = await saveClubNicknamePrefix(
+      { guildId: GUILD_ID, clubId: 'club-1', prefix: '   ', actor: ACTOR },
+      { db: db.client },
+    );
+
+    expect(saved).toBeNull();
+    expect(db.tables['guild_club_nickname_prefixes']).toEqual([]);
+    const audit = db.tables['audit_logs']?.[0];
+    expect(audit?.['action']).toBe('guild.club_nickname_prefix.cleared');
+    expect(audit?.['details']).toMatchObject({ clubId: 'club-1', nicknamePrefix: null });
+  });
+
+  it('rejects a club that is not registered to this guild', async () => {
+    const db = new FakeDb({ clubs: [clubRow({ guild_id: DISABLED_GUILD_ID })] });
+
+    await expect(
+      saveClubNicknamePrefix(
+        { guildId: GUILD_ID, clubId: 'club-1', prefix: '[ALPHA]', actor: ACTOR },
+        { db: db.client },
+      ),
+    ).rejects.toMatchObject({ code: 'invalid_club' });
+    expect(db.tables['guild_club_nickname_prefixes']).toEqual([]);
+  });
+
+  it('re-syncs only the members of the changed club', async () => {
+    const db = new FakeDb({
+      settings: settingsRow(),
+      links: [
+        linkRow({ verification_id: 'v-1', player_id: PLAYER_ID, discord_user_id: USER_ID }),
+        linkRow({
+          verification_id: 'v-2',
+          player_id: OTHER_PLAYER_ID,
+          discord_user_id: OTHER_USER_ID,
+          tag: OTHER_TAG,
+          name: 'Beta',
+        }),
+      ],
+      memberships: [
+        membershipRow(PLAYER_ID, 'club-1'),
+        membershipRow(OTHER_PLAYER_ID, 'club-2'),
+      ],
+      clubs: [clubRow(), clubRow({ id: 'club-2', tag: '8P2L', name: 'Beta' })],
+      clubPrefixes: [
+        { guild_id: GUILD_ID, club_id: 'club-1', prefix: '[ALPHA]', updated_at: null },
+        { guild_id: GUILD_ID, club_id: 'club-2', prefix: '[BETA]', updated_at: null },
+      ],
+    });
+    const { guild, setNicknames } = fakeGuild({
+      [USER_ID]: { nickname: '[ABC] Alpha' },
+      [OTHER_USER_ID]: { nickname: '[ABC] Beta' },
+    });
+    const { client } = fakeClient(guild);
+
+    const summary = await refreshNicknamesForClub(client, GUILD_ID, 'club-1', { db: db.client });
+
+    expect(summary.members).toBe(1);
+    expect(summary.updated).toBe(1);
+    expect(setNicknames[USER_ID]).toHaveBeenCalledWith('[ALPHA] Alpha', REASON);
+    expect(setNicknames[OTHER_USER_ID]).not.toHaveBeenCalled();
   });
 });

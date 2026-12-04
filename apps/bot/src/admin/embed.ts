@@ -24,6 +24,23 @@ import type {
 const INLINE = true;
 const MAX_FIELD_LENGTH = 1000;
 
+/** Extra settings values that live outside the guild_settings row. */
+export interface GuildSettingsExtras {
+  /** Per-club nickname overrides, already resolved to display labels. */
+  readonly clubPrefixes?: readonly {
+    readonly label: string;
+    readonly prefix: string;
+  }[];
+  /** Number of declarative auto-role rules configured for the guild. */
+  readonly autoRoleRuleCount?: number;
+}
+
+function roleMapValue(map: Readonly<Record<string, string>> | undefined): string {
+  const entries = Object.entries(map ?? {});
+  if (entries.length === 0) return 'Not configured';
+  return text(mdList(entries.map(([key, roleId]) => `${key} → <@&${roleId}>`)));
+}
+
 function text(value: string | number | null | undefined, fallback = '—'): string {
   if (value === null || value === undefined || value === '') return fallback;
   return String(value).slice(0, MAX_FIELD_LENGTH);
@@ -159,6 +176,7 @@ export function buildSyncStatusEmbed(view: SyncStatusView): EmbedBuilder {
 export function buildSettingsViewEmbed(
   settings: GuildSettingsView,
   roleMappings: readonly GuildRoleMappingView[] = [],
+  extras: GuildSettingsExtras = {},
 ): EmbedBuilder {
   const mappingValue =
     roleMappings.length === 0
@@ -168,6 +186,27 @@ export function buildSettingsViewEmbed(
             .slice(0, 10)
             .map((mapping) => `<@&${mapping.discordRoleId}> → **${mapping.label}**`),
         );
+  const nicknamePrefix =
+    settings.nicknamePrefix === null || settings.nicknamePrefix === undefined
+      ? 'None (player name only)'
+      : mdCode(settings.nicknamePrefix);
+  const nicknameSync = settings.nicknameSyncEnabled === false ? 'Disabled' : 'Enabled';
+  const clubPrefixValue =
+    extras.clubPrefixes === undefined || extras.clubPrefixes.length === 0
+      ? 'None configured (every club uses the server default)'
+      : extras.clubPrefixes
+          .map((entry) => `${entry.label}: ${mdCode(entry.prefix)}`)
+          .join('\n')
+          .slice(0, MAX_FIELD_LENGTH);
+  const inactivityDays = settings.inactivityDays ?? null;
+  const inactivityValue =
+    inactivityDays === null
+      ? 'Disabled'
+      : `${inactivityDays} day(s) in ${
+          settings.inactivityChannelId === null || settings.inactivityChannelId === undefined
+            ? 'the overview channel'
+            : `<#${settings.inactivityChannelId}>`
+        }`;
 
   return new EmbedBuilder()
     .setColor(EMBED_COLORS.neutral)
@@ -200,6 +239,50 @@ export function buildSettingsViewEmbed(
           settings.verificationLogChannelId === null
             ? 'Not configured'
             : `<#${settings.verificationLogChannelId}>`,
+        inline: INLINE,
+      },
+      {
+        name: 'Verification channel',
+        value:
+          settings.verificationChannelId === null
+            ? 'Not configured'
+            : `<#${settings.verificationChannelId}>`,
+        inline: INLINE,
+      },
+      {
+        name: 'Inactivity digest',
+        value: inactivityValue,
+        inline: INLINE,
+      },
+      {
+        name: 'Nickname sync',
+        value: nicknameSync,
+        inline: INLINE,
+      },
+      {
+        name: 'Default nickname prefix',
+        value: nicknamePrefix,
+        inline: INLINE,
+      },
+      {
+        name: 'Club nickname prefixes',
+        value: clubPrefixValue,
+      },
+      {
+        name: 'Ranked tier roles',
+        value: roleMapValue(settings.rankedRoleIds),
+      },
+      {
+        name: 'Club-rank roles',
+        value: roleMapValue(settings.clubRoleIds),
+        inline: INLINE,
+      },
+      {
+        name: 'Auto-role rules',
+        value:
+          extras.autoRoleRuleCount === undefined
+            ? 'Not checked'
+            : `${extras.autoRoleRuleCount} configured`,
         inline: INLINE,
       },
       {

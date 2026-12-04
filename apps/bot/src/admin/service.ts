@@ -399,9 +399,14 @@ interface GuildSettingsRow {
   report_weekly_channel_id: string | null;
   report_monthly_channel_id: string | null;
   ranked_role_ids: Record<string, unknown> | null;
+  club_role_ids: Record<string, unknown> | null;
   verification_channel_id: string | null;
   verification_message_id: string | null;
   verification_log_channel_id: string | null;
+  nickname_prefix: string | null;
+  nickname_sync_enabled: boolean | null;
+  report_inactivity_days: number | null;
+  report_inactivity_channel_id: string | null;
   updated_at: string | null;
 }
 
@@ -412,7 +417,7 @@ async function readGuildSettingsRow(
   const result = await db
     .from('guild_settings')
     .select(
-      'guild_id, announcement_channel_id, verified_role_id, unverified_role_id, overview_channel_id, overview_message_id, overview_fields, report_daily_channel_id, report_weekly_channel_id, report_monthly_channel_id, ranked_role_ids, verification_channel_id, verification_message_id, verification_log_channel_id, updated_at',
+      'guild_id, announcement_channel_id, verified_role_id, unverified_role_id, overview_channel_id, overview_message_id, overview_fields, report_daily_channel_id, report_weekly_channel_id, report_monthly_channel_id, ranked_role_ids, club_role_ids, verification_channel_id, verification_message_id, verification_log_channel_id, nickname_prefix, nickname_sync_enabled, report_inactivity_days, report_inactivity_channel_id, updated_at',
     )
     .eq('guild_id', guildId)
     .maybeSingle();
@@ -443,9 +448,14 @@ export async function loadGuildSettings(
     reportWeeklyChannelId: asString(row?.['report_weekly_channel_id']),
     reportMonthlyChannelId: asString(row?.['report_monthly_channel_id']),
     rankedRoleIds: parseRoleIdMap(row?.['ranked_role_ids']),
+    clubRoleIds: parseRoleIdMap(row?.['club_role_ids']),
     verificationChannelId: asString(row?.['verification_channel_id']),
     verificationMessageId: asString(row?.['verification_message_id']),
     verificationLogChannelId: asString(row?.['verification_log_channel_id']),
+    nicknamePrefix: asString(row?.['nickname_prefix']),
+    nicknameSyncEnabled: row?.['nickname_sync_enabled'] !== false,
+    inactivityDays: asNumber(row?.['report_inactivity_days']),
+    inactivityChannelId: asString(row?.['report_inactivity_channel_id']),
     updatedAt: asString(row?.['updated_at']),
   };
 }
@@ -513,9 +523,14 @@ export async function updateGuildSettings(
     report_weekly_channel_id: asString(existing?.['report_weekly_channel_id']),
     report_monthly_channel_id: asString(existing?.['report_monthly_channel_id']),
     ranked_role_ids: parseRoleIdMap(existing?.['ranked_role_ids']),
+    club_role_ids: parseRoleIdMap(existing?.['club_role_ids']),
     verification_channel_id: asString(existing?.['verification_channel_id']),
     verification_message_id: asString(existing?.['verification_message_id']),
     verification_log_channel_id: asString(existing?.['verification_log_channel_id']),
+    nickname_prefix: asString(existing?.['nickname_prefix']),
+    nickname_sync_enabled: existing?.['nickname_sync_enabled'] !== false,
+    report_inactivity_days: asNumber(existing?.['report_inactivity_days']),
+    report_inactivity_channel_id: asString(existing?.['report_inactivity_channel_id']),
     updated_at: asString(existing?.['updated_at']),
   };
   if (input.field === 'announcementChannelId') next.announcement_channel_id = value;
@@ -529,6 +544,10 @@ export async function updateGuildSettings(
   if (input.field === 'reportDailyChannelId') next.report_daily_channel_id = value;
   if (input.field === 'reportWeeklyChannelId') next.report_weekly_channel_id = value;
   if (input.field === 'reportMonthlyChannelId') next.report_monthly_channel_id = value;
+  if (input.field === 'verificationChannelId') {
+    next.verification_channel_id = value;
+    if (value !== existing?.['verification_channel_id']) next.verification_message_id = null;
+  }
   if (input.field === 'verificationLogChannelId') next.verification_log_channel_id = value;
 
   const saved = await db.from('guild_settings').upsert(
@@ -573,6 +592,9 @@ export async function updateGuildSettings(
   }
   if ((existing?.['report_monthly_channel_id'] ?? null) !== next.report_monthly_channel_id) {
     changedFields.push('reportMonthlyChannelId');
+  }
+  if ((existing?.['verification_channel_id'] ?? null) !== next.verification_channel_id) {
+    changedFields.push('verificationChannelId');
   }
   if ((existing?.['verification_log_channel_id'] ?? null) !== next.verification_log_channel_id) {
     changedFields.push('verificationLogChannelId');

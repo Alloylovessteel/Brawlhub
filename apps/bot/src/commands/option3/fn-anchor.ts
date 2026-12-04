@@ -1,11 +1,13 @@
 import {
   MessageFlags,
   SlashCommandBuilder,
+  type AutocompleteInteraction,
   type ChatInputCommandInteraction,
   type SlashCommandSubcommandsOnlyBuilder,
 } from 'discord.js';
 import { handleClubRoles, clubRolesCommandData } from '../club-roles.js';
-import { fnCommandData, handleFn } from '../fn.js';
+import { fnCommandData, handleFn, handleFnAutocomplete } from '../fn.js';
+import { respondToAutocomplete } from '../../discord/errors.js';
 import { asLegacyChatInput } from './adapter.js';
 import { handleCompositeComponent } from './component-router.js';
 import {
@@ -58,3 +60,16 @@ export async function handleFnAnchor(interaction: ChatInputCommandInteraction): 
 
 /** /fn owns the original fn and club-role component prefixes. */
 export const handleFnAnchorComponent = handleCompositeComponent;
+
+/** /fn nickname and /fn club-roles expose club autocomplete. */
+export async function handleFnAnchorAutocomplete(
+  interaction: AutocompleteInteraction,
+): Promise<void> {
+  const group = interaction.options.getSubcommandGroup(false);
+  if (group === 'club-roles' || group === 'club_roles') {
+    // Club-rank commands take rank choices, not a free-text autocomplete.
+    await respondToAutocomplete(interaction, []);
+    return;
+  }
+  await handleFnAutocomplete(interaction);
+}

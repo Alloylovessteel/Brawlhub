@@ -29,7 +29,7 @@ import {
 } from './single-instance.js';
 import { startBattleRawRetentionSchedule } from './retention/schedule.js';
 import { refreshAllConfiguredClubRoles } from './club-roles/service.js';
-import { refreshAllConfiguredNicknames } from './nickname-sync/service.js';
+import { refreshAllConfiguredNicknames, refreshGuildNicknames } from './nickname-sync/service.js';
 import {
   reconcileAllConfiguredRoles,
   registerGuildMemberAddUnverifiedRole,
@@ -249,6 +249,25 @@ async function refreshOverviewAfterScheduledSync(guildId: string): Promise<void>
   }
 }
 
+/** Re-apply nicknames after a club join, leave or transfer so club prefixes follow. */
+async function refreshNicknamesAfterMembershipChanges(guildId: string): Promise<void> {
+  try {
+    const guild = await client.guilds.fetch(guildId);
+    const summary = await refreshGuildNicknames(guild);
+    logger.info('Nickname sync after membership changes finished', {
+      guildId,
+      members: summary.members,
+      updated: summary.updated,
+      failures: summary.failures,
+    });
+  } catch (error: unknown) {
+    logger.warn('Nickname sync after membership changes failed', {
+      guildId,
+      error: safeError(error, token),
+    });
+  }
+}
+
 /** Run scheduled sync for all guilds, skipping if a previous batch is running. */
 async function executeSync(captureBoundarySnapshots = false): Promise<void> {
   try {
@@ -292,6 +311,9 @@ async function executeSync(captureBoundarySnapshots = false): Promise<void> {
       if (result.guildId !== undefined && result.guildId !== '') {
         followUps.push(refreshOverviewAfterScheduledSync(result.guildId));
         followUps.push(refreshDailyClubLogAfterScheduledSync(result.guildId));
+        if (result.membershipEvents > 0) {
+          followUps.push(refreshNicknamesAfterMembershipChanges(result.guildId));
+        }
       }
     }
 

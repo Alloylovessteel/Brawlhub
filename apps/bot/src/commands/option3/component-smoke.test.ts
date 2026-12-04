@@ -96,6 +96,7 @@ function dispatchComponentInteraction(customId: string): Interaction {
     isAutocomplete: () => false,
     isButton: () => true,
     isAnySelectMenu: () => false,
+    isModalSubmit: () => false,
     isChatInputCommand: () => false,
   } as unknown as Interaction;
 }

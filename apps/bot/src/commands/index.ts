@@ -12,6 +12,7 @@ import {
   type AutocompleteInteraction,
   type ChatInputCommandInteraction,
   type Interaction,
+  type ModalSubmitInteraction,
   type SlashCommandOptionsOnlyBuilder,
   type SlashCommandSubcommandsOnlyBuilder,
 } from 'discord.js';
@@ -48,12 +49,14 @@ import {
 import {
   fnAnchorData,
   handleFnAnchor,
+  handleFnAnchorAutocomplete,
   handleFnAnchorComponent,
 } from './option3/fn-anchor.js';
 import {
-  settingsAnchorData,
   handleSettingsAnchor,
   handleSettingsAnchorComponent,
+  handleSettingsAnchorModal,
+  settingsAnchorData,
 } from './option3/settings-anchor.js';
 import { resolveLegacyComponentCommand } from './option3/component-router.js';
 import {
@@ -87,6 +90,7 @@ export interface CommandDefinition {
   readonly handle: (interaction: ChatInputCommandInteraction) => Promise<void>;
   readonly autocomplete?: (interaction: AutocompleteInteraction) => Promise<void>;
   readonly handleComponent?: (interaction: CommandComponentInteraction) => Promise<void>;
+  readonly handleModal?: (interaction: ModalSubmitInteraction) => Promise<void>;
 }
 
 export const commands: readonly CommandDefinition[] = [
@@ -123,12 +127,14 @@ export const commands: readonly CommandDefinition[] = [
   {
     data: fnAnchorData,
     handle: handleFnAnchor,
+    autocomplete: handleFnAnchorAutocomplete,
     handleComponent: handleFnAnchorComponent,
   },
   {
     data: settingsAnchorData,
     handle: handleSettingsAnchor,
     handleComponent: handleSettingsAnchorComponent,
+    handleModal: handleSettingsAnchorModal,
   },
   {
     data: competitionCommandData,
@@ -342,6 +348,42 @@ export async function dispatchInteraction(
     } catch (error) {
       if (!isIgnorableInteractionError(error)) {
         logAutocompleteError(logger, interaction.commandName, error);
+      }
+    }
+    return;
+  }
+
+  if (interaction.isModalSubmit()) {
+    const [commandName] = interaction.customId.split(':');
+    const resolvedName = commandName === undefined ? undefined : resolveLegacyComponentCommand(commandName);
+    const command =
+      definitions.find((candidate) => candidate.data.name === commandName) ??
+      definitions.find((candidate) => candidate.data.name === resolvedName);
+    if (command?.handleModal === undefined) {
+      logger.warn('Modal submit has no matching handler', { customId: interaction.customId });
+      const content = 'This form has expired. Run the command again.';
+      try {
+        if (interaction.replied || interaction.deferred) {
+          await interaction.followUp({ content, flags: MessageFlags.Ephemeral });
+        } else {
+          await interaction.reply({ content, flags: MessageFlags.Ephemeral });
+        }
+      } catch {
+        // Discord may have already expired the interaction.
+      }
+      return;
+    }
+    try {
+      await command.handleModal(interaction);
+    } catch (error) {
+      if (isIgnorableInteractionError(error)) {
+        logger.warn('Modal interaction expired or was already acknowledged', {
+          command: commandName,
+          error: errorMessage(error),
+        });
+      } else {
+        logger.error('Modal handler failed', { command: commandName, error: errorMessage(error) });
+        await replyWithSafeError(interaction).catch(() => undefined);
       }
     }
     return;

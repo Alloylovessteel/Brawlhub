@@ -83,10 +83,11 @@ export const HELP_CATEGORIES: readonly HelpCategory[] = [
       {
         name: 'verify',
         usage:
-          '/verify tag tag:<tag> | /verify check | /verify cancel | /verify status | /verify info | /verify settings | /verify list | /verify links set user:@USER tag:<tag> | /verify set-verified-role | /verify set-unverified-role | /verify set-verification-log-channel',
+          '/verify tag tag:<tag> | /verify check | /verify cancel | /verify status | /verify info | /verify settings | /verify list | /verify accounts list|set-main | /verify links set user:@USER tag:<tag> | /verify find user|tag | /verify unverify-one user|tag | /verify unverify-all user:@USER | /verify delete-me | /verify set-verified-role | /verify clear-verified-role | /verify set-unverified-role | /verify clear-unverified-role | /verify set-verification-log-channel | /verify clear-verification-log-channel',
         description:
-          'Verify ownership of a Brawl Stars account with automatic icon checks and manage verified links, identity data, verified/unverified roles and the verification log channel. `/verify check` remains an immediate fallback.',
-        permission: 'members:verify for staff actions and clubs:write for verification roles/log channel',
+          'Verify ownership of a Brawl Stars account with automatic icon checks, manage your linked accounts, and let staff list, find or revoke links. Staff can also configure the verified/unverified roles and the verification log channel. `/verify check` remains an immediate fallback.',
+        permission:
+          'members:verify for staff link actions, clubs:write for verification roles/log channel, and members:delete for deletion',
       },
     ],
   },
@@ -96,9 +97,9 @@ export const HELP_CATEGORIES: readonly HelpCategory[] = [
       {
         name: 'fn',
         usage:
-          '/fn list | /fn set tier:DIAMOND role:@ROLE | /fn me | /fn nickname view | /fn nickname set prefix:[TAG] | /fn nickname clear | /fn nickname enable | /fn nickname disable | /fn nickname me | /fn rules view|set|clear|enable|disable|refresh|me | /fn club-roles view|setup|set|clear|refresh|me',
+          '/fn list | /fn set tier:DIAMOND role:@ROLE | /fn me | /fn nickname view | /fn nickname set prefix:[TAG] [club:<registered club>] | /fn nickname clear [club] | /fn nickname enable | /fn nickname disable | /fn nickname me | /fn rules view|set|clear|enable|disable|refresh|me | /fn club-roles view|setup|set|clear|refresh|me',
         description:
-          'View ranked roles, map an official tier to a Discord role, configure all official-stat auto roles in one rules editor, manage club-rank roles, refresh your own roles, and configure automatic verified-player nicknames with a custom club-tag prefix.',
+          'View ranked roles, map an official tier to a Discord role, configure all official-stat auto roles in one rules editor, manage club-rank roles, refresh your own roles, and configure automatic verified-player nicknames with a server default or per-club prefix.',
         permission:
           'clubs:write for /fn set, /fn rules set|clear|enable|disable|refresh, /fn club-roles setup|set|clear|refresh and /fn nickname set, clear, enable and disable',
       },
@@ -110,9 +111,9 @@ export const HELP_CATEGORIES: readonly HelpCategory[] = [
       {
         name: 'settings',
         usage:
-          '/settings view | /settings setup | /settings sync run|status | /settings inactivity view|set|clear-channel|disable | /settings audit view | /settings automation setup | /settings refresh-roles',
+          '/settings view | /settings setup | /settings roles-view | /settings set-role-mapping | /settings clear-role-mapping | /settings set-announcement-channel | /settings clear-announcement-channel | /settings set-overview-channel | /settings clear-overview-channel | /settings set-verified-role | /settings clear-verified-role | /settings set-unverified-role | /settings clear-unverified-role | /settings set-verification-log-channel | /settings clear-verification-log-channel | /settings set-report-channel | /settings clear-report-channel | /settings sync run|status | /settings inactivity view|set|clear-channel|disable | /settings audit view | /settings automation setup | /settings refresh-roles',
         description:
-          'View or change guild settings, run or inspect sync, configure inactivity reports, open read-only audit access, preview automation setup, and refresh stored-role assignments.',
+          'View or change guild settings, open the grouped interactive setup menu (channels, roles, reports, verification, automation and per-club nickname prefixes), run or inspect sync, configure inactivity reports, open read-only audit access, preview automation setup, and refresh stored-role assignments.',
         permission:
           'clubs:write for configuration, sync:run for /settings sync run and audit:read for /settings audit view',
       },

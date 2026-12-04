@@ -51,6 +51,7 @@ function autocompleteInteraction(commandName: string, responded = false): Intera
     isAutocomplete: () => true,
     isButton: () => false,
     isAnySelectMenu: () => false,
+    isModalSubmit: () => false,
     isChatInputCommand: () => false,
   } as unknown as Interaction;
 }
@@ -65,6 +66,22 @@ function buttonInteraction(customId: string): Interaction {
     isAutocomplete: () => false,
     isButton: () => true,
     isAnySelectMenu: () => false,
+    isModalSubmit: () => false,
+    isChatInputCommand: () => false,
+  } as unknown as Interaction;
+}
+
+function modalInteraction(customId: string): Interaction {
+  return {
+    customId,
+    replied: false,
+    deferred: false,
+    reply: vi.fn(async () => undefined),
+    followUp: vi.fn(async () => undefined),
+    isAutocomplete: () => false,
+    isButton: () => false,
+    isAnySelectMenu: () => false,
+    isModalSubmit: () => true,
     isChatInputCommand: () => false,
   } as unknown as Interaction;
 }
@@ -79,6 +96,7 @@ function chatInteraction(commandName: string): Interaction {
     isAutocomplete: () => false,
     isButton: () => false,
     isAnySelectMenu: () => false,
+    isModalSubmit: () => false,
     isChatInputCommand: () => true,
   } as unknown as Interaction;
 }
@@ -281,6 +299,26 @@ describe('dispatchInteraction', () => {
     expect((interaction as { customId: string }).customId).toBe('club-members:page:2:TAG');
   });
 
+  it('routes modal submissions using the custom ID command prefix', async () => {
+    const handleModal = vi.fn(async () => undefined);
+    const interaction = modalInteraction('settings:modal:nonce:club_prefix:club-1');
+    await dispatchInteraction(interaction, [command('settings', { handleModal })]);
+    expect(handleModal).toHaveBeenCalledWith(interaction);
+  });
+
+  it('replies to modal submissions with no matching handler', async () => {
+    const interaction = modalInteraction('retired-modal:nonce');
+
+    await dispatchInteraction(interaction, [command('clubs')]);
+
+    expect(
+      (interaction as unknown as { reply: ReturnType<typeof vi.fn> }).reply,
+    ).toHaveBeenCalledWith({
+      content: 'This form has expired. Run the command again.',
+      flags: 64,
+    });
+  });
+
   it('replies to components that no longer have a matching handler', async () => {
     const interaction = buttonInteraction('retired-menu:page:2');
 
@@ -303,6 +341,7 @@ describe('dispatchInteraction', () => {
       isAutocomplete: () => false,
       isButton: () => false,
       isAnySelectMenu: () => false,
+    isModalSubmit: () => false,
       isChatInputCommand: () => true,
     } as unknown as Interaction;
 

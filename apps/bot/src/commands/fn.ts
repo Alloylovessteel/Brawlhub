@@ -8,16 +8,25 @@ import {
   EmbedBuilder,
   MessageFlags,
   SlashCommandBuilder,
+  type AutocompleteInteraction,
   type ChatInputCommandInteraction,
 } from 'discord.js';
 import { replyAdminError } from '../admin/errors.js';
 import { requireGlobalPermission } from '../admin/service.js';
+import { filterRegisteredClubs, getRegisteredClubs } from '../clubs/service.js';
 import { getInteractionMemberRoleIds } from '../discord/permissions.js';
 import type { CommandComponentInteraction } from '../discord/interactions.js';
-import { replyExpiredComponent } from '../discord/errors.js';
 import {
+  replyExpiredComponent,
+  respondToAutocomplete,
+  respondWithLookupUnavailableChoice,
+} from '../discord/errors.js';
+import {
+  listGuildClubNicknamePrefixes,
   loadGuildNicknameSettings,
+  refreshNicknamesForClub,
   releaseManagedNicknamesAfterDisable,
+  saveClubNicknamePrefix,
   saveGuildNicknameSettings,
   syncMemberNickname,
 } from '../nickname-sync/service.js';
@@ -87,24 +96,38 @@ export const fnCommandData = new SlashCommandBuilder()
       .setName('nickname')
       .setDescription('Configure automatic verified-player nicknames')
       .addSubcommand((subcommand) =>
-        subcommand.setName('view').setDescription('Show this server’s nickname sync settings'),
+        subcommand.setName('view').setDescription('Show this server’s nickname sync settings and club prefixes'),
       )
       .addSubcommand((subcommand) =>
         subcommand
           .setName('set')
-          .setDescription('Set the club-tag prefix used in verified member nicknames')
+          .setDescription('Set the default prefix or one registered club’s prefix')
           .addStringOption((option) =>
             option
               .setName('prefix')
               .setDescription('Prefix such as [TAG]; brackets are kept as typed')
               .setRequired(true)
               .setMaxLength(16),
+          )
+          .addStringOption((option) =>
+            option
+              .setName('club')
+              .setDescription('Registered club to override; omit to set the server default')
+              .setAutocomplete(true)
+              .setMaxLength(100),
           ),
       )
       .addSubcommand((subcommand) =>
         subcommand
           .setName('clear')
-          .setDescription('Remove the prefix; nicknames become player names only'),
+          .setDescription('Remove the default prefix or one registered club’s prefix')
+          .addStringOption((option) =>
+            option
+              .setName('club')
+              .setDescription('Registered club override to remove; omit to clear the server default')
+              .setAutocomplete(true)
+              .setMaxLength(100),
+          ),
       )
       .addSubcommand((subcommand) =>
         subcommand
@@ -244,13 +267,51 @@ function roleLabel(roleId: string | undefined): string {
   return roleId === undefined ? 'Not configured' : `<@&${roleId}>`;
 }
 
+async function resolveNicknameClub(
+  guildId: string,
+  clubId: string,
+): Promise<{ readonly id: string; readonly tag: string; readonly name: string } | null> {
+  const clubs = await getRegisteredClubs(guildId);
+  return clubs.find((club) => club.id === clubId) ?? null;
+}
+
+async function refreshClubNicknames(
+  interaction: ChatInputCommandInteraction,
+  guildId: string,
+  clubId: string,
+): Promise<void> {
+  try {
+    await refreshNicknamesForClub(interaction.client, guildId, clubId);
+  } catch (error) {
+    logger.warn('Could not refresh nicknames after a club prefix change', {
+      guildId,
+      clubId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 async function handleNicknameSubcommand(
   interaction: ChatInputCommandInteraction,
   guildId: string,
   subcommand: string,
 ): Promise<void> {
   if (subcommand === 'view') {
-    const settings = await loadGuildNicknameSettings(guildId);
+    const [settings, prefixes, clubs] = await Promise.all([
+      loadGuildNicknameSettings(guildId),
+      listGuildClubNicknamePrefixes(guildId),
+      getRegisteredClubs(guildId),
+    ]);
+    const prefixByClub = new Map(prefixes.map((entry) => [entry.clubId, entry.prefix]));
+    const clubLines =
+      clubs.length === 0
+        ? ['No clubs are registered in this server.']
+        : clubs.map((club) => {
+            const prefix = prefixByClub.get(club.id);
+            return `${club.name} (${mdCode(`#${club.tag}`)}): ${
+              prefix === undefined ? 'server default' : mdCode(prefix)
+            }`;
+          });
     await interaction.editReply({
       embeds: [
         new EmbedBuilder()
@@ -259,15 +320,26 @@ async function handleNicknameSubcommand(
           .setDescription(
             mdLabelLines([
               `Automatic sync: ${settings.enabled ? 'Enabled' : 'Disabled'}`,
-              `Prefix: ${settings.prefix === null ? 'None (player name only)' : mdCode(settings.prefix)}`,
-              `Format: ${mdCode(settings.prefix === null ? 'PlayerName' : `${settings.prefix} PlayerName`)}`,
+              `Default prefix: ${settings.prefix === null ? 'None (player name only)' : mdCode(settings.prefix)}`,
+              `Default format: ${mdCode(settings.prefix === null ? 'PlayerName' : `${settings.prefix} PlayerName`)}`,
             ]),
           )
-          .addFields({
-            name: 'How it works',
-            value:
-              'Verified members receive a server nickname built from their linked Brawl Stars player name and this guild’s custom prefix. Changes are applied automatically after verification, after sync, and during scheduled reconciliation.',
-          }),
+          .addFields(
+            {
+              name: 'Club prefixes',
+              value: clubLines.join('\n').slice(0, 1024),
+            },
+            {
+              name: 'Resolution order',
+              value:
+                'The verified main account’s current club prefix wins. If that club has no prefix, the server default is used. A member with no registered club uses the server default.',
+            },
+            {
+              name: 'How it works',
+              value:
+                'Verified members receive a server nickname built from their linked Brawl Stars player name and the applicable prefix. Changes are applied automatically after verification, after sync, when a club prefix changes, and during scheduled reconciliation.',
+            },
+          ),
       ],
       allowedMentions: { parse: [] },
     });
@@ -316,6 +388,50 @@ async function handleNicknameSubcommand(
 
   if (subcommand === 'set') {
     const prefix = interaction.options.getString('prefix', true);
+    const clubId = interaction.options.getString('club');
+    if (clubId !== null) {
+      const club = await resolveNicknameClub(guildId, clubId);
+      if (club === null) {
+        await interaction.editReply({
+          content: 'That club is not registered to this server. Use autocomplete to pick a registered club.',
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      const saved = await saveClubNicknamePrefix({
+        guildId,
+        clubId: club.id,
+        prefix,
+        actor,
+      });
+      await refreshClubNicknames(interaction, guildId, club.id);
+      await interaction.editReply({
+        embeds: [
+          new EmbedBuilder()
+            .setColor(SUCCESS_COLOR)
+            .setTitle('Club nickname prefix updated')
+            .addFields(
+              {
+                name: 'Club',
+                value: `${club.name} (${mdCode(`#${club.tag}`)})`,
+                inline: true,
+              },
+              {
+                name: 'Prefix',
+                value: saved === null ? 'None' : mdCode(saved.prefix),
+                inline: true,
+              },
+              {
+                name: 'Format',
+                value: mdCode(saved === null ? 'PlayerName' : `${saved.prefix} PlayerName`),
+              },
+            ),
+        ],
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+
     const saved = await saveGuildNicknameSettings({
       guildId,
       actor,
@@ -329,7 +445,7 @@ async function handleNicknameSubcommand(
           .setTitle('Nickname prefix updated')
           .addFields(
             {
-              name: 'Prefix',
+              name: 'Default prefix',
               value: saved.prefix === null ? 'None' : mdCode(saved.prefix),
               inline: true,
             },
@@ -352,9 +468,28 @@ async function handleNicknameSubcommand(
   }
 
   if (subcommand === 'clear') {
+    const clubId = interaction.options.getString('club');
+    if (clubId !== null) {
+      const club = await resolveNicknameClub(guildId, clubId);
+      if (club === null) {
+        await interaction.editReply({
+          content: 'That club is not registered to this server. Use autocomplete to pick a registered club.',
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      await saveClubNicknamePrefix({ guildId, clubId: club.id, prefix: null, actor });
+      await refreshClubNicknames(interaction, guildId, club.id);
+      await interaction.editReply({
+        content: `Cleared the nickname prefix for ${club.name} (${mdCode(`#${club.tag}`)}). Its members now use the server default.`,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+
     const saved = await saveGuildNicknameSettings({ guildId, actor, prefix: null });
     await interaction.editReply({
-      content: `Nickname prefix cleared. Verified members will use ${mdCode('PlayerName')} only.`,
+      content: `Default nickname prefix cleared. Clubs without an override use ${mdCode('PlayerName')} only.`,
       allowedMentions: { parse: [] },
     });
     return;
@@ -705,6 +840,41 @@ export async function handleFn(interaction: ChatInputCommandInteraction): Promis
     });
   } catch (error) {
     await replyAdminError(interaction, error);
+  }
+}
+
+/** Offer the registered clubs for the optional `club` option on /fn nickname set|clear. */
+export async function handleFnAutocomplete(interaction: AutocompleteInteraction): Promise<void> {
+  const group = interaction.options.getSubcommandGroup(false);
+  if (group !== 'nickname') {
+    await respondToAutocomplete(interaction, []);
+    return;
+  }
+  const focused = interaction.options.getFocused(true);
+  if (focused.name !== 'club') {
+    await respondToAutocomplete(interaction, []);
+    return;
+  }
+  if (interaction.guildId === null) {
+    await respondToAutocomplete(interaction, []);
+    return;
+  }
+  try {
+    const clubs = await getRegisteredClubs(interaction.guildId);
+    const matches = filterRegisteredClubs(clubs, String(focused.value ?? ''));
+    await respondToAutocomplete(
+      interaction,
+      matches.slice(0, 25).map((club) => ({
+        name: `${club.name} (#${club.tag})`.slice(0, 100),
+        value: club.id,
+      })),
+    );
+  } catch (error) {
+    logger.warn('Could not load clubs for /fn nickname autocomplete', {
+      guildId: interaction.guildId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    await respondWithLookupUnavailableChoice(interaction);
   }
 }
 

@@ -664,6 +664,8 @@ describe('/settings', () => {
       'clear-announcement-channel',
       'set-overview-channel',
       'clear-overview-channel',
+      'set-verified-role',
+      'clear-verified-role',
       'set-unverified-role',
       'clear-unverified-role',
       'set-verification-log-channel',
@@ -671,6 +673,12 @@ describe('/settings', () => {
       'set-report-channel',
       'clear-report-channel',
     ]);
+  });
+
+  it('keeps the serialized command inside Discord limits', () => {
+    const json = settingsCommandData.toJSON();
+    expect((json.options ?? []).length).toBeLessThanOrEqual(25);
+    expect(JSON.stringify(json).length).toBeLessThan(8000);
   });
 
   it('rejects unauthorized viewers', async () => {

@@ -25,10 +25,18 @@ export interface GuildSettingsView {
   readonly reportMonthlyChannelId: string | null;
   /** Phase 4: official ranked tier to Discord role mapping for this guild. */
   readonly rankedRoleIds: Readonly<Record<string, string>>;
+  /** Club-rank (president, vice president, senior) to Discord role mapping. */
+  readonly clubRoleIds?: Readonly<Record<string, string>>;
   /** Phase 4: where this guild's verification message was posted. */
   readonly verificationChannelId: string | null;
   readonly verificationMessageId: string | null;
   readonly verificationLogChannelId: string | null;
+  /** Verified-player nickname prefix (server default, used when a club has none). */
+  readonly nicknamePrefix?: string | null;
+  readonly nicknameSyncEnabled?: boolean;
+  /** Scheduled inactivity digest threshold; null disables the digest. */
+  readonly inactivityDays?: number | null;
+  readonly inactivityChannelId?: string | null;
   readonly updatedAt: string | null;
 }
 
@@ -61,6 +69,7 @@ export type GuildSettingsField =
   | 'reportDailyChannelId'
   | 'reportWeeklyChannelId'
   | 'reportMonthlyChannelId'
+  | 'verificationChannelId'
   | 'verificationLogChannelId';
 
 export interface GuildSettingsUpdate {

@@ -6,6 +6,7 @@ import {
   type AutocompleteInteraction,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
+  type ModalSubmitInteraction,
 } from 'discord.js';
 
 export const SAFE_USER_ERROR = 'Something went wrong. Please try again later.';
@@ -13,7 +14,8 @@ export const SAFE_USER_ERROR = 'Something went wrong. Please try again later.';
 export type RepliableInteraction =
   | ChatInputCommandInteraction
   | ButtonInteraction
-  | AnySelectMenuInteraction;
+  | AnySelectMenuInteraction
+  | ModalSubmitInteraction;
 
 /** Discord interaction/message errors that are not actionable after expiry or races. */
 export function isIgnorableInteractionError(error: unknown): boolean {

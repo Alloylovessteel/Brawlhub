@@ -5,7 +5,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Client, Guild, GuildMember } from 'discord.js';
 import { AdminServiceError, recordAdminAudit } from '../admin/service.js';
 import type { AdminActor } from '../admin/types.js';
-import { asString, record, requireOk } from '../clubs/service.js';
+import { asString, record, relationRecord, requireOk } from '../clubs/service.js';
 import { selectGuildMainLinks } from '../ranked-roles/service.js';
 import { listGuildVerifiedLinks, type RegisteredLinkView } from '../verification/service.js';
 
@@ -45,6 +45,247 @@ export interface GuildNicknameSettings {
   readonly guildId: string;
   readonly enabled: boolean;
   readonly prefix: string | null;
+}
+
+/** A guild-scoped prefix override for members whose verified main is in one club. */
+export interface GuildClubNicknamePrefix {
+  readonly guildId: string;
+  readonly clubId: string;
+  readonly prefix: string;
+  readonly updatedAt: string | null;
+}
+
+/**
+ * Preloaded per-club prefix resolution for one refresh pass. `clubPrefixes`
+ * maps registered club ids to normalized prefixes, and `playerClubIds` maps a
+ * player id to the id of its current open membership in this guild.
+ */
+export interface ClubNicknamePrefixContext {
+  readonly defaultPrefix: string | null;
+  readonly clubPrefixes: ReadonlyMap<string, string>;
+  readonly playerClubIds: ReadonlyMap<string, string>;
+}
+
+const CLUB_PREFIX_TABLE = 'guild_club_nickname_prefixes';
+const PREFIXED_CLUB_COLUMNS = 'guild_id, club_id, prefix, updated_at';
+const PLAYER_CLUB_CHUNK_SIZE = 100;
+
+function parseClubPrefixRow(value: unknown): GuildClubNicknamePrefix | null {
+  const row = record(value);
+  if (row === null) return null;
+  const guildId = asString(row['guild_id']);
+  const clubId = asString(row['club_id']);
+  const prefix = normalizePrefix(asString(row['prefix']));
+  if (guildId === null || clubId === null || prefix === null) return null;
+  return { guildId, clubId, prefix, updatedAt: asString(row['updated_at']) };
+}
+
+function chunkValues<T>(values: readonly T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < values.length; index += size) {
+    chunks.push([...values.slice(index, index + size)]);
+  }
+  return chunks;
+}
+
+/** Read every per-club nickname prefix configured for one guild. */
+export async function listGuildClubNicknamePrefixes(
+  guildId: string,
+  options: NicknameServiceOptions = {},
+): Promise<GuildClubNicknamePrefix[]> {
+  const parsedGuildId = requireSnowflake(guildId, 'guild');
+  const result = await dbFor(options)
+    .from(CLUB_PREFIX_TABLE)
+    .select(PREFIXED_CLUB_COLUMNS)
+    .eq('guild_id', parsedGuildId);
+  requireOk(result.error, 'Read per-club nickname prefixes');
+  return (Array.isArray(result.data) ? result.data : [])
+    .map(parseClubPrefixRow)
+    .filter((row): row is GuildClubNicknamePrefix => row !== null);
+}
+
+/** Read one club's prefix, or null when the club falls back to the default. */
+export async function loadClubNicknamePrefix(
+  guildId: string,
+  clubId: string,
+  options: NicknameServiceOptions = {},
+): Promise<string | null> {
+  const parsedGuildId = requireSnowflake(guildId, 'guild');
+  if (clubId.trim() === '') return null;
+  const result = await dbFor(options)
+    .from(CLUB_PREFIX_TABLE)
+    .select('prefix')
+    .eq('guild_id', parsedGuildId)
+    .eq('club_id', clubId)
+    .maybeSingle();
+  requireOk(result.error, 'Read club nickname prefix');
+  return normalizePrefix(asString(record(result.data)?.['prefix']));
+}
+
+/**
+ * Set or clear one registered club's nickname prefix. The club must belong to
+ * the guild; the audit details always carry the club id/tag/name.
+ */
+export async function saveClubNicknamePrefix(
+  input: {
+    readonly guildId: string;
+    readonly clubId: string;
+    readonly prefix: string | null;
+    readonly actor: AdminActor;
+  },
+  options: NicknameServiceOptions = {},
+): Promise<GuildClubNicknamePrefix | null> {
+  const parsedGuildId = requireSnowflake(input.guildId, 'guild');
+  const db = dbFor(options);
+  const clubResult = await db
+    .from('clubs')
+    .select('id, tag, name, guild_id, archived_at')
+    .eq('id', input.clubId)
+    .eq('guild_id', parsedGuildId)
+    .maybeSingle();
+  requireOk(clubResult.error, 'Read registered club for nickname prefix');
+  const club = record(clubResult.data);
+  if (club === null || asString(club['archived_at']) !== null) {
+    throw new AdminServiceError(
+      'invalid_club',
+      'That club is not registered to this Discord server.',
+    );
+  }
+  const clubTag = asString(club['tag']);
+  const clubName = asString(club['name']);
+  const prefix = normalizePrefix(input.prefix);
+
+  if (prefix === null) {
+    const deleted = await db
+      .from(CLUB_PREFIX_TABLE)
+      .delete()
+      .eq('guild_id', parsedGuildId)
+      .eq('club_id', input.clubId);
+    requireOk(deleted.error, 'Clear club nickname prefix');
+    await recordAdminAudit(
+      {
+        actor: input.actor,
+        action: 'guild.club_nickname_prefix.cleared',
+        targetType: 'club',
+        targetId: input.clubId,
+        guildId: parsedGuildId,
+        details: {
+          clubId: input.clubId,
+          clubTag,
+          clubName,
+          nicknamePrefix: null,
+        },
+      },
+      { db, guildId: parsedGuildId },
+    );
+    return null;
+  }
+
+  const saved = await db.from(CLUB_PREFIX_TABLE).upsert(
+    {
+      guild_id: parsedGuildId,
+      club_id: input.clubId,
+      prefix,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'guild_id,club_id' },
+  );
+  requireOk(saved.error, 'Save club nickname prefix');
+  await recordAdminAudit(
+    {
+      actor: input.actor,
+      action: 'guild.club_nickname_prefix.updated',
+      targetType: 'club',
+      targetId: input.clubId,
+      guildId: parsedGuildId,
+      details: {
+        clubId: input.clubId,
+        clubTag,
+        clubName,
+        nicknamePrefix: prefix,
+      },
+    },
+    { db, guildId: parsedGuildId },
+  );
+  return { guildId: parsedGuildId, clubId: input.clubId, prefix, updatedAt: null };
+}
+
+async function readPlayerClubIds(
+  guildId: string,
+  playerIds: readonly string[],
+  db: SupabaseClient,
+): Promise<Map<string, string>> {
+  const mapping = new Map<string, string>();
+  const unique = [...new Set(playerIds.filter((id) => id.trim() !== ''))];
+  for (const chunk of chunkValues(unique, PLAYER_CLUB_CHUNK_SIZE)) {
+    const result = await db
+      .from('club_memberships')
+      .select(
+        'player_id, club_id, valid_from, valid_to, ' +
+          'club:clubs!club_memberships_club_id_fkey(id, guild_id, archived_at)',
+      )
+      .in('player_id', chunk)
+      .is('valid_to', null)
+      .order('valid_from', { ascending: false });
+    requireOk(result.error, 'Read current player clubs for nicknames');
+    for (const value of Array.isArray(result.data) ? result.data : []) {
+      const row = record(value);
+      if (row === null) continue;
+      const playerId = asString(row['player_id']);
+      const clubId = asString(row['club_id']);
+      const club = relationRecord(row['club']);
+      if (
+        playerId === null ||
+        clubId === null ||
+        club === null ||
+        asString(club['guild_id']) !== guildId ||
+        asString(club['archived_at']) !== null ||
+        mapping.has(playerId)
+      ) {
+        continue;
+      }
+      mapping.set(playerId, clubId);
+    }
+  }
+  return mapping;
+}
+
+/**
+ * Preload the default prefix, every club prefix and each player's current club
+ * in this guild. One failed read should degrade to the default prefix rather
+ * than block a scheduled refresh, so callers may catch and continue.
+ */
+export async function loadClubNicknamePrefixContext(
+  guildId: string,
+  defaultPrefix: string | null,
+  playerIds: readonly string[],
+  options: NicknameServiceOptions = {},
+): Promise<ClubNicknamePrefixContext> {
+  const db = dbFor(options);
+  const [prefixes, playerClubIds] = await Promise.all([
+    listGuildClubNicknamePrefixes(guildId, { db }),
+    readPlayerClubIds(guildId, playerIds, db),
+  ]);
+  return {
+    defaultPrefix,
+    clubPrefixes: new Map(prefixes.map((entry) => [entry.clubId, entry.prefix])),
+    playerClubIds,
+  };
+}
+
+/** Resolve the one prefix that applies to a verified main in this guild. */
+export function resolveNicknamePrefix(
+  main: Pick<RegisteredLinkView, 'playerId'>,
+  settings: GuildNicknameSettings,
+  context: ClubNicknamePrefixContext | undefined,
+): string | null {
+  if (context === undefined) return settings.prefix;
+  const clubId = context.playerClubIds.get(main.playerId);
+  if (clubId !== undefined) {
+    const clubPrefix = context.clubPrefixes.get(clubId);
+    if (clubPrefix !== undefined) return clubPrefix;
+  }
+  return context.defaultPrefix;
 }
 
 /** Where a nickname write came from; stored with the managed-nickname ledger row. */
@@ -664,9 +905,11 @@ async function applyNicknameForMain(
   settings: GuildNicknameSettings,
   source: NicknameSource,
   options: NicknameServiceOptions,
+  prefixContext?: ClubNicknamePrefixContext,
 ): Promise<NicknameSyncResult> {
   const db = dbFor(options);
-  const desired = formatNickname(settings.prefix, main.name ?? 'BrawlHub member');
+  const prefix = resolveNicknamePrefix(main, settings, prefixContext);
+  const desired = formatNickname(prefix, main.name ?? 'BrawlHub member');
 
   if (guild.ownerId === discordUserId) {
     const released = await releaseLedgerOnly(guild.id, discordUserId, db);
@@ -690,7 +933,7 @@ async function applyNicknameForMain(
     appliedNickname: desired,
     source,
     main,
-    prefix: settings.prefix,
+    prefix,
   };
 
   let row: ManagedNicknameRow | null;
@@ -808,6 +1051,21 @@ export async function syncMemberNickname(
     options,
   );
   if (main === null) return { kind: 'not-verified' };
+  let prefixContext: ClubNicknamePrefixContext | undefined;
+  try {
+    prefixContext = await loadClubNicknamePrefixContext(
+      guild.id,
+      settings.prefix,
+      [main.playerId],
+      { db: options.db ?? dbFor(options) },
+    );
+  } catch (error) {
+    logger.warn('Could not resolve club nickname prefix; using the server default', {
+      guildId: guild.id,
+      discordUserId: parsedUserId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
   return applyNicknameForMain(
     guild,
     parsedUserId,
@@ -815,6 +1073,7 @@ export async function syncMemberNickname(
     settings,
     options.source ?? { source: 'manual' },
     options,
+    prefixContext,
   );
 }
 
@@ -987,7 +1246,19 @@ export async function reconcileMemberNickname(
   if (main === null) {
     return releaseManagedNicknameForMember(guild, parsedUserId, { db, source });
   }
-  return applyNicknameForMain(guild, parsedUserId, main, settings, source, { db });
+  let prefixContext: ClubNicknamePrefixContext | undefined;
+  try {
+    prefixContext = await loadClubNicknamePrefixContext(guild.id, settings.prefix, [main.playerId], {
+      db,
+    });
+  } catch (error) {
+    logger.warn('Could not resolve club nickname prefix; using the server default', {
+      guildId: guild.id,
+      discordUserId: parsedUserId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  return applyNicknameForMain(guild, parsedUserId, main, settings, source, { db }, prefixContext);
 }
 
 /** Best-effort command-layer hook after set-main, staff link or unverify. */
@@ -1148,6 +1419,22 @@ export async function refreshGuildNicknames(
   }
 
   const mains = settings.enabled ? selectEligibleGuildMains(links) : [];
+  let prefixContext: ClubNicknamePrefixContext | undefined;
+  if (mains.length > 0) {
+    try {
+      prefixContext = await loadClubNicknamePrefixContext(
+        guild.id,
+        settings.prefix,
+        mains.map((main) => main.playerId),
+        { db },
+      );
+    } catch (error) {
+      logger.warn('Could not resolve club nickname prefixes; using the server default', {
+        guildId: guild.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
   const eligibleUserIds = new Set<string>();
   for (const main of mains) {
     eligibleUserIds.add(main.discordUserId);
@@ -1159,6 +1446,7 @@ export async function refreshGuildNicknames(
         settings,
         { source: 'scheduled', sourceId: main.verificationId },
         { db },
+        prefixContext,
       );
       aggregateSyncResult(summary, result);
     } catch (error) {
@@ -1230,6 +1518,99 @@ function aggregateCleanupSummary(
   summary.released += cleanup.released;
   summary.failures += cleanup.failures;
   summary.cleanupIncomplete = summary.cleanupIncomplete || cleanup.cleanupIncomplete;
+}
+
+/**
+ * Refresh only the verified members whose current main is in one club. Used
+ * after a per-club prefix is set or cleared so the change is visible without
+ * waiting for the scheduled pass. Discord writes stay sequential, which keeps
+ * the existing rate-limit handling in one place.
+ */
+export async function refreshNicknamesForClub(
+  client: Client,
+  guildId: string,
+  clubId: string,
+  options: NicknameServiceOptions = {},
+): Promise<GuildNicknameSyncSummary> {
+  const db = dbFor(options);
+  const summary = emptySummary(1);
+  let guild: Guild;
+  try {
+    guild = await client.guilds.fetch(guildId);
+  } catch (error) {
+    summary.failures += 1;
+    logger.warn('Could not fetch guild for club nickname refresh', {
+      guildId,
+      clubId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return summary;
+  }
+
+  let settings: GuildNicknameSettings;
+  let links: RegisteredLinkView[];
+  try {
+    [settings, links] = await Promise.all([
+      loadGuildNicknameSettings(guild.id, { db }),
+      listGuildVerifiedLinks(guild.id, { db }),
+    ]);
+  } catch (error) {
+    summary.failures += 1;
+    logger.warn('Could not read settings or links for club nickname refresh', {
+      guildId,
+      clubId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return summary;
+  }
+  if (!settings.enabled) return summary;
+
+  const mains = selectEligibleGuildMains(links);
+  let prefixContext: ClubNicknamePrefixContext;
+  try {
+    prefixContext = await loadClubNicknamePrefixContext(
+      guild.id,
+      settings.prefix,
+      mains.map((main) => main.playerId),
+      { db },
+    );
+  } catch (error) {
+    summary.failures += 1;
+    logger.warn('Could not resolve club nickname prefixes for club refresh', {
+      guildId,
+      clubId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return summary;
+  }
+
+  const members = mains.filter(
+    (main) => prefixContext.playerClubIds.get(main.playerId) === clubId,
+  );
+  summary.members = members.length;
+  for (const main of members) {
+    try {
+      const result = await applyNicknameForMain(
+        guild,
+        main.discordUserId,
+        main,
+        settings,
+        { source: 'club-prefix', sourceId: clubId },
+        { db },
+        prefixContext,
+      );
+      aggregateSyncResult(summary, result);
+    } catch (error) {
+      summary.failures += 1;
+      logger.warn('Club nickname refresh failed for one member', {
+        guildId,
+        clubId,
+        discordUserId: main.discordUserId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return summary;
 }
 
 /**
