@@ -1485,6 +1485,19 @@ describe('runSync', () => {
     expect(callsFor('players', 'update')).toHaveLength(0);
   });
 
+  it('does not rewrite a last_battle_at returned with a +00:00 offset for the same instant', async () => {
+    setupBattleSync({
+      lastBattleAt: '2026-01-01T00:10:00+00:00',
+      battles: [NEW_BATTLE],
+      storedBattleTimes: ['2026-01-01T00:10:00.000Z'],
+    });
+
+    const result = await runSync({ now: T0, guildId: 'guild-test' });
+
+    expect(result.status).toBe('completed');
+    expect(callsFor('players', 'update')).toHaveLength(0);
+  });
+
   it('writes all fetched battles when last_battle_at is unknown', async () => {
     setupBattleSync({ lastBattleAt: null, battles: [OLD_BATTLE, NEW_BATTLE] });
 

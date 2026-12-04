@@ -241,7 +241,12 @@ export async function collectBattleLogs(
           .eq('id', playerId)
           .maybeSingle();
         const currentValue = typeof current?.last_battle_at === 'string' ? current.last_battle_at : null;
-        if (currentValue === null || latest > currentValue) {
+        // PostgREST returns timestamptz as `+00:00` while `latest` is a `Z`
+        // ISO string. Compare instants, never the raw strings: equal moments
+        // would otherwise look newer because `Z` sorts after `+`.
+        const latestMs = Date.parse(latest);
+        const currentMs = currentValue === null ? Number.NaN : Date.parse(currentValue);
+        if (!Number.isFinite(currentMs) || latestMs > currentMs) {
           await options.assertBeforeWrite?.();
           const { error: updateError } = await db
             .from('players')
