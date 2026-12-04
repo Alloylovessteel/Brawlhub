@@ -3,12 +3,15 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        BRAWLHUB_COMMIT: ${BRAWLHUB_COMMIT:-}
     image: brawlhub:local
     command: npm run bot:start
     env_file:
       - .env
     environment:
       NODE_ENV: production
+      BRAWLHUB_COMMIT: ${BRAWLHUB_COMMIT:-}
     restart: unless-stopped
     init: true
     stop_grace_period: 30s

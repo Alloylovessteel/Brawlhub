@@ -1033,8 +1033,8 @@ export async function getOverview(options: { clubIds?: readonly string[] } = {})
   ]);
 
   const latestSync = syncRuns.rows.find((run) => run.status === 'completed') ?? null;
-  const intervalMinutes = Number(process.env.SYNC_INTERVAL_MINUTES ?? '15');
-  const intervalMs = Number.isFinite(intervalMinutes) && intervalMinutes > 0 ? intervalMinutes : 15;
+  const intervalMinutes = Number(process.env.SYNC_INTERVAL_MINUTES ?? '60');
+  const intervalMs = Number.isFinite(intervalMinutes) && intervalMinutes > 0 ? intervalMinutes : 60;
   const staleAfterMs = Math.max(intervalMs * 2, 2) * 60 * 1000;
   const staleSync =
     latestSync?.finished_at === null ||

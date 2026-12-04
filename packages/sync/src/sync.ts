@@ -30,7 +30,7 @@ export function guildSyncScope(guildId: string): string {
 }
 
 /** Default cadence used when SYNC_INTERVAL_MINUTES is absent or invalid. */
-export const SYNC_INTERVAL_MINUTES = 15;
+export const SYNC_INTERVAL_MINUTES = 60;
 
 const STALE_RUN_MS = 30 * 60 * 1000;
 const SYNC_LOCK_TTL_SECONDS = 30 * 60;

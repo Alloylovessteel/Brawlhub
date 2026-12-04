@@ -9,7 +9,7 @@ import {
 /**
  * Throttle for BrawlTools enrichment of the live trophy digest.
  *
- * The official sync keeps running every `SYNC_INTERVAL_MINUTES` (default 15)
+ * The official sync keeps running every `SYNC_INTERVAL_MINUTES` (default 60)
  * and stored official snapshots stay authoritative, but the live digest is
  * re-rendered after every sync. Without a gate, any roster row with no provable
  * local delta would hit BrawlTools player history up to 96 times a day.

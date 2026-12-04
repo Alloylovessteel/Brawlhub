@@ -22,6 +22,10 @@ COPY . .
 
 USER node
 
+# Optional short commit hash baked in at build time so `/help status` can show
+# exactly which build is deployed.
+ARG BRAWLHUB_COMMIT=""
 ENV NODE_ENV=production
+ENV BRAWLHUB_COMMIT=$BRAWLHUB_COMMIT
 
 CMD ["npm", "run", "bot:start"]

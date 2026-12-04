@@ -65,12 +65,12 @@ async function releaseLockSafely(): Promise<void> {
 const config = getBotConfig();
 const { token } = config;
 
-/** Read the sync cadence in minutes, defaulting to 15 and clamping to 1..1440. */
+/** Read the sync cadence in minutes, defaulting to 60 and clamping to 1..1440. */
 function readSyncIntervalMinutes(): number {
   const raw = process.env.SYNC_INTERVAL_MINUTES;
   const parsed = raw === undefined ? Number.NaN : Number(raw);
   if (!Number.isFinite(parsed)) {
-    return 15;
+    return 60;
   }
   return Math.min(1440, Math.max(1, Math.floor(parsed)));
 }
