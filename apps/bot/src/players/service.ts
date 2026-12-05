@@ -98,6 +98,11 @@ const PLAYER_COLUMNS = [
 const PLAYER_BATTLE_COLUMNS =
   'id, sync_run_id, battle_time, mode, map, battle_type, result, trophy_change, raw';
 
+// Summary pagination needs every in-period row but never the large raw payload;
+// only the small slice that is actually displayed fetches raw battle JSON.
+const PLAYER_BATTLE_SUMMARY_COLUMNS =
+  'id, sync_run_id, battle_time, mode, result, trophy_change';
+
 const MEMBERSHIP_SELECT =
   'id, club_id, player_id, role, valid_from, valid_to, ' +
   'club:clubs!club_memberships_club_id_fkey(id, tag, name)';
@@ -742,6 +747,127 @@ function readBattleExtras(
   return { brawlerName, starPlayerName };
 }
 
+function mapBattleRow(item: Record<string, unknown> | null, playerTag: string): PlayerBattleRecord | null {
+  const battleTime = asString(item?.['battle_time']);
+  if (battleTime === null) return null;
+  const trophyChange = asNumber(item?.['trophy_change']);
+  const extras = readBattleExtras(item?.['raw'], playerTag);
+  return {
+    id: asString(item?.['id']) ?? '',
+    syncRunId: asString(item?.['sync_run_id']),
+    battleTime,
+    mode: asString(item?.['mode']),
+    map: asString(item?.['map']),
+    battleType: asString(item?.['battle_type']),
+    result: asString(item?.['result']),
+    trophyChange: trophyChange !== null && Number.isFinite(trophyChange) ? trophyChange : null,
+    brawlerName: extras.brawlerName,
+    starPlayerName: extras.starPlayerName,
+  } satisfies PlayerBattleRecord;
+}
+
+async function readCompletedBattleRunIds(
+  battles: readonly PlayerBattleRecord[],
+  db: DatabaseClient,
+): Promise<Set<string>> {
+  return new Set(
+    (await readCompletedRunsForIds(
+      battles.flatMap((battle) => (battle.syncRunId === null ? [] : [battle.syncRunId])),
+      db,
+    )).map((run) => run.id),
+  );
+}
+
+/** A null sync_run_id predates run tracking and stays valid; anything with an
+ * explicit run id must belong to a completed sync. */
+function keepCompletedBattles(
+  battles: readonly PlayerBattleRecord[],
+  completedRunIds: ReadonlySet<string>,
+): PlayerBattleRecord[] {
+  return battles.filter(
+    (battle) => battle.syncRunId === null || completedRunIds.has(battle.syncRunId),
+  );
+}
+
+function battleWindowStart(period: HistoryPeriod, now: Date): string | null {
+  const days = HISTORY_PERIOD_DAYS[period];
+  return days === null ? null : new Date(now.getTime() - days * DAY_MS).toISOString();
+}
+
+/**
+ * Read one page of battle history without pulling raw payloads for the whole
+ * period. A lightweight scan supplies the summary, count and ordering, then a
+ * bounded id lookup fetches raw JSON only for the rows that will be rendered.
+ */
+async function readPlayerBattlePage(
+  playerId: string,
+  playerTag: string,
+  db: DatabaseClient,
+  period: HistoryPeriod,
+  now: Date,
+  page: number,
+  pageSize: number,
+): Promise<{
+  readonly battles: PlayerBattleRecord[];
+  readonly total: number;
+  readonly firstBattleAt: string | null;
+  readonly latestBattleAt: string | null;
+  readonly summary: ReturnType<typeof summarizePlayerBattles>;
+}> {
+  const sinceIso = battleWindowStart(period, now);
+  let query = db
+    .from('player_battles')
+    .select(PLAYER_BATTLE_SUMMARY_COLUMNS)
+    .eq('player_id', playerId)
+    .order('battle_time', { ascending: false });
+  if (sinceIso !== null) query = query.gte('battle_time', sinceIso);
+  const { data, error } = await query;
+  requireOk(error, 'Read battle history');
+
+  const lightweight = (data ?? [])
+    .map((row) => {
+      const battle = mapBattleRow(record(row), playerTag);
+      if (battle === null || battle.id === '') return null;
+      return withinPeriod(battle.battleTime, period, now) ? battle : null;
+    })
+    .filter((battle): battle is PlayerBattleRecord => battle !== null);
+
+  const completedRunIds = await readCompletedBattleRunIds(lightweight, db);
+  const valid = keepCompletedBattles(lightweight, completedRunIds);
+  const summary = summarizePlayerBattles(valid);
+  const total = valid.length;
+
+  const safePageSize = Math.max(1, Math.floor(Number.isNaN(pageSize) ? 1 : pageSize));
+  const safePage = Math.max(1, Math.floor(Number.isNaN(page) ? 1 : page));
+  const offset = (safePage - 1) * safePageSize;
+  const pageIds = valid.slice(offset, offset + safePageSize).map((battle) => battle.id);
+
+  let battles: PlayerBattleRecord[] = [];
+  if (pageIds.length > 0) {
+    const { data: fullRows, error: fullError } = await db
+      .from('player_battles')
+      .select(PLAYER_BATTLE_COLUMNS)
+      .in('id', pageIds);
+    requireOk(fullError, 'Read battle history');
+    const byId = new Map<string, PlayerBattleRecord>();
+    for (const row of fullRows ?? []) {
+      const battle = mapBattleRow(record(row), playerTag);
+      if (battle !== null && battle.id !== '') byId.set(battle.id, battle);
+    }
+    battles = pageIds
+      .map((id) => byId.get(id))
+      .filter((battle): battle is PlayerBattleRecord => battle !== undefined);
+  }
+
+  return {
+    battles,
+    total,
+    firstBattleAt: valid[valid.length - 1]?.battleTime ?? null,
+    latestBattleAt: valid[0]?.battleTime ?? null,
+    summary,
+  };
+}
+
 async function readPlayerBattles(
   playerId: string,
   playerTag: string,
@@ -749,8 +875,7 @@ async function readPlayerBattles(
   period: HistoryPeriod,
   now: Date,
 ): Promise<PlayerBattleRecord[]> {
-  const days = HISTORY_PERIOD_DAYS[period];
-  const sinceMs = days === null ? null : now.getTime() - days * DAY_MS;
+  const sinceIso = battleWindowStart(period, now);
   let query = db
     .from('player_battles')
     .select(PLAYER_BATTLE_COLUMNS)
@@ -758,45 +883,19 @@ async function readPlayerBattles(
     .order('battle_time', { ascending: false });
   // Bound the period in the query so a row cap can never discard in-period
   // battles in favour of newer rows outside the requested window.
-  if (sinceMs !== null) query = query.gte('battle_time', new Date(sinceMs).toISOString());
+  if (sinceIso !== null) query = query.gte('battle_time', sinceIso);
   const { data, error } = await query;
   requireOk(error, 'Read battle history');
 
   const rows = (data ?? [])
-    .map((row: unknown) => {
-      const item = record(row);
-      const battleTime = asString(item?.['battle_time']);
-      if (battleTime === null) return null;
-      const syncRunId = asString(item?.['sync_run_id']);
-      if (!withinPeriod(battleTime, period, now)) return null;
-      const trophyChange = asNumber(item?.['trophy_change']);
-      const extras = readBattleExtras(item?.['raw'], playerTag);
-      return {
-        id: asString(item?.['id']) ?? '',
-        syncRunId,
-        battleTime,
-        mode: asString(item?.['mode']),
-        map: asString(item?.['map']),
-        battleType: asString(item?.['battle_type']),
-        result: asString(item?.['result']),
-        trophyChange: trophyChange !== null && Number.isFinite(trophyChange) ? trophyChange : null,
-        brawlerName: extras.brawlerName,
-        starPlayerName: extras.starPlayerName,
-      } satisfies PlayerBattleRecord;
+    .map((row) => {
+      const battle = mapBattleRow(record(row), playerTag);
+      if (battle === null || battle.id === '') return null;
+      return withinPeriod(battle.battleTime, period, now) ? battle : null;
     })
-    .filter((battle): battle is PlayerBattleRecord => battle !== null && battle.id !== '');
+    .filter((battle): battle is PlayerBattleRecord => battle !== null);
 
-  const completedRunIds = new Set(
-    (await readCompletedRunsForIds(
-      rows.flatMap((battle) => (battle.syncRunId === null ? [] : [battle.syncRunId])),
-      db,
-    )).map((run) => run.id),
-  );
-  // A null sync_run_id predates run tracking and stays valid; anything with an
-  // explicit run id must belong to a completed sync.
-  return rows.filter(
-    (battle) => battle.syncRunId === null || completedRunIds.has(battle.syncRunId),
-  );
+  return keepCompletedBattles(rows, await readCompletedBattleRunIds(rows, db));
 }
 
 async function readMemberships(
@@ -1249,6 +1348,9 @@ export async function loadPlayerBattles(
     readonly period: HistoryPeriod;
     readonly now?: Date;
     readonly guildId?: string | null;
+    /** One-based page to load; omit to load the full period (charts, /me). */
+    readonly page?: number;
+    readonly pageSize?: number;
   },
   options: PlayerReadOptions = {},
 ): Promise<ResolvedPlayerResult<PlayerBattleHistoryView>> {
@@ -1261,6 +1363,30 @@ export async function loadPlayerBattles(
   const guildClubIds = await readGuildClubIds(guildId, db);
   const player = await readGuildScopedPlayer(normalized.tag, guildId, db, guildClubIds);
   if (player === null) return { kind: 'not-found', tag: normalized.tag };
+
+  if (input.page !== undefined) {
+    const page = await readPlayerBattlePage(
+      storedPlayerId(player),
+      player.tag,
+      db,
+      input.period,
+      now,
+      input.page,
+      input.pageSize ?? 10,
+    );
+    return {
+      kind: 'ok',
+      value: {
+        player,
+        period: input.period,
+        battles: page.battles,
+        totalBattles: page.total,
+        ...page.summary,
+        firstBattleAt: page.firstBattleAt,
+        latestBattleAt: page.latestBattleAt,
+      },
+    };
+  }
 
   const battles = await readPlayerBattles(storedPlayerId(player), player.tag, db, input.period, now);
   const summary = summarizePlayerBattles(battles);

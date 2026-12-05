@@ -13,6 +13,7 @@ import { getBotConfig } from '../config';
 import { resolveBrawlerPortraitUrl, resolvePlayerIconUrl } from '../metadata/assets.js';
 import { buildPlayerBattlesPageEmbed } from '../players/embed';
 import { loadPlayerBattles } from '../players/service';
+import type { PlayerBattleRecord } from '../players/types';
 import type { HistoryPeriod } from '../clubs/types';
 import { replyWithSafeError } from '../discord/errors';
 import {
@@ -20,6 +21,7 @@ import {
   isPaginationButtonWithState,
   paginate,
   parsePaginationCustomIdWithState,
+  type Page,
 } from '../discord/pagination';
 import {
   DEFAULT_PLAYER_PERIOD,
@@ -82,6 +84,33 @@ function decodeState(state: string): HistoryState | null {
   return { period, tag: playerTagFromPaginationState(tagState) };
 }
 
+function buildPage(
+  view: { readonly battles: readonly PlayerBattleRecord[]; readonly totalBattles?: number },
+  pageNumber: number,
+): Page<PlayerBattleRecord> {
+  const total = view.totalBattles ?? view.battles.length;
+  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const safePage = Math.min(
+    Math.max(1, Math.floor(Number.isNaN(pageNumber) ? 1 : pageNumber)),
+    pageCount,
+  );
+  const start = (safePage - 1) * PAGE_SIZE;
+  // The service paginates at the database level and returns only this page's
+  // rows. Older callers/mocks return the full list, so slice it when the total
+  // is not explicitly provided.
+  const items = view.totalBattles === undefined
+    ? paginate(view.battles, safePage, PAGE_SIZE).items
+    : view.battles;
+  return {
+    items,
+    page: safePage,
+    pageCount,
+    total,
+    start: total === 0 ? 0 : start + 1,
+    end: Math.min(start + PAGE_SIZE, total),
+  };
+}
+
 async function loadPage(
   tag: string,
   period: HistoryPeriod,
@@ -91,10 +120,16 @@ async function loadPage(
   | { readonly kind: 'ok'; readonly payload: PagePayload }
   | { readonly kind: 'lookup-failure'; readonly failure: Parameters<typeof replyPlayerLookupFailure>[1] }
 > {
-  const result = await loadPlayerBattles({ tag, period, guildId });
+  const result = await loadPlayerBattles({
+    tag,
+    period,
+    guildId,
+    page: pageNumber,
+    pageSize: PAGE_SIZE,
+  });
   if (result.kind !== 'ok') return { kind: 'lookup-failure', failure: result };
 
-  const page = paginate(result.value.battles, pageNumber, PAGE_SIZE);
+  const page = buildPage(result.value, pageNumber);
   const [iconUrl, battlePortraitUrl] = await Promise.all([
     resolvePlayerIconUrl(result.value.player.iconId),
     resolveBrawlerPortraitUrl(page.items[0]?.brawlerName ?? null),

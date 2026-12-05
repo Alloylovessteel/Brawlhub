@@ -194,6 +194,8 @@ export interface PlayerBattleHistoryView {
   readonly player: PlayerIdentity;
   readonly period: HistoryPeriod;
   readonly battles: readonly PlayerBattleRecord[];
+  /** Full count for the period when `battles` holds only one page. */
+  readonly totalBattles?: number;
   readonly wins: number;
   readonly losses: number;
   readonly draws: number;

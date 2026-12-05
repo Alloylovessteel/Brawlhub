@@ -487,6 +487,8 @@ describe('/player battles command', () => {
       tag: '#2c0y',
       period: '30d',
       guildId: 'guild-1',
+      page: 1,
+      pageSize: 10,
     });
     expect(payload(interaction, 'editReply').components[0].toJSON().components[0]?.custom_id).toBe(
       'player-battles:page:2:30d|2C0Y',
@@ -501,6 +503,8 @@ describe('/player battles command', () => {
       tag: '2C0Y',
       period: '7d',
       guildId: 'guild-1',
+      page: 2,
+      pageSize: 10,
     });
     expect(payload(button, 'editReply').embeds[0].toJSON().footer?.text).toContain('Page 2 / 2');
 

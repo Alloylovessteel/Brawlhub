@@ -737,6 +737,13 @@ async function findClubByTag(
 /** Chunk size for ID lookups; safely below PostgREST's max_rows (1000). */
 const RUN_ID_LOOKUP_CHUNK = 500;
 
+/**
+ * Recent runs are only used to resolve the newest sync marker and to validate
+ * snapshots already on screen. Older snapshots fetch their own runs by id, so a
+ * small recent window keeps this read bounded instead of scanning all history.
+ */
+const RECENT_RUN_LIMIT = 50;
+
 function runRecency(a: SyncRunRecord): number {
   const parsed = Date.parse(a.finishedAt ?? a.startedAt ?? '');
   return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
@@ -777,13 +784,18 @@ function mergeRuns(...groups: readonly (readonly SyncRunRecord[])[]): SyncRunRec
   return [...new Map(groups.flat().map((run) => [run.id, run])).values()].sort(compareRunsNewestFirst);
 }
 
+/**
+ * Read a bounded window of the newest completed runs. Callers that need older
+ * runs (for example snapshots from months ago) fetch them by id instead.
+ */
 export async function readCompletedRuns(db: DatabaseClient): Promise<SyncRunRecord[]> {
   const { data, error } = await db
     .from('sync_runs')
     .select(SYNC_RUN_COLUMNS)
     .eq('status', 'completed')
     .order('finished_at', { ascending: false, nullsFirst: false })
-    .order('started_at', { ascending: false });
+    .order('started_at', { ascending: false })
+    .limit(RECENT_RUN_LIMIT);
   requireOk(error, 'Read sync history');
   return (data ?? [])
     .map((row: unknown) => parseSyncRunRow(row))
@@ -1001,7 +1013,7 @@ export async function loadClubSummaries(
     clubs.map(async (club) => ({ club, snapshots: await readSnapshots(club.id, db) })),
   );
   // Status is resolved only for runs that produced snapshots. A run older than
-  // the newest 100 completed runs must still count as a valid history source.
+  // the recent window must still count as a valid history source.
   const snapshotRuns = await readCompletedRunsForIds(
     withSnapshots.flatMap(({ snapshots }) => snapshots.map((snapshot) => snapshot.syncRunId)),
     db,

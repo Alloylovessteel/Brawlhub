@@ -658,6 +658,20 @@ describe('player service', () => {
     expect(short.value.battles.map((battle) => battle.id)).toEqual(['b1']);
   });
 
+  it('pages battle history without needing every raw payload', async () => {
+    const result = await loadPlayerBattles(
+      { tag: '2C0Y', period: '30d', now: NOW, guildId: 'guild-1', page: 2, pageSize: 1 },
+      { db: createFakeDb(tables()) as never },
+    );
+    expect(result.kind).toBe('ok');
+    if (result.kind !== 'ok') return;
+    expect(result.value.battles.map((battle) => battle.id)).toEqual(['b2']);
+    expect(result.value.totalBattles).toBe(3);
+    expect(result.value.wins).toBe(2);
+    expect(result.value.firstBattleAt).toBe('2026-11-05T12:00:00.000Z');
+    expect(result.value.latestBattleAt).toBe('2026-11-17T12:00:00.000Z');
+  });
+
   it('extracts the player brawler and star player from stored raw battle data', async () => {
     const data = tables();
     const battles = data.player_battles ?? [];

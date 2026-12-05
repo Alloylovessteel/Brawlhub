@@ -136,6 +136,17 @@ let trustedClient: SupabaseClient | null | undefined;
 const CHALLENGE_DETAILS_COMMAND = 'verification:challenge-details';
 const CHALLENGE_DETAILS_KIND = 'verification-challenge-details';
 
+// Explicit column lists keep hot state reads small and stable when a table
+// gains unrelated columns. Parsers above remain the source of truth for types.
+const SESSION_COLUMNS =
+  'guild_id, command, kind, actor_discord_user_id, nonce, payload, expires_at, consumed_at, created_at';
+const REPLAY_COLUMNS =
+  'guild_id, actor_discord_user_id, nonce, action_key, expires_at, created_at';
+const CHALLENGE_COLUMNS =
+  'guild_id, discord_user_id, target_player_id, target_tag, challenge_icon_id, status, expires_at, created_at, updated_at';
+const LEASE_COLUMNS = 'lease_kind, scope, owner_id, acquired_at, expires_at, released_at';
+const MARKER_COLUMNS = 'club_tag, last_success_at, last_attempt_at';
+
 function serviceRoleConfigured(): boolean {
   const value = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   return value !== undefined && value !== '' && !value.startsWith('your-');
@@ -393,7 +404,7 @@ async function readSessionForTake(key: SessionKey): Promise<PersistentSession | 
   }
   const { data, error } = await db
     .from('guild_interaction_sessions')
-    .select('*')
+    .select(SESSION_COLUMNS)
     .eq('guild_id', key.guildId)
     .eq('command', key.command)
     .eq('nonce', key.nonce)
@@ -437,7 +448,7 @@ export async function takePersistentSession(key: SessionKey): Promise<SessionTak
     .eq('nonce', key.nonce)
     .gt('expires_at', iso(Date.now()))
     .is('consumed_at', null)
-    .select()
+    .select(SESSION_COLUMNS)
     .maybeSingle();
   requireOk(error, 'Take interaction session');
   const taken = parseSessionRow(data);
@@ -461,7 +472,7 @@ export async function readPersistentSession(key: SessionKey): Promise<Persistent
 
   const { data, error } = await db
     .from('guild_interaction_sessions')
-    .select('*')
+    .select(SESSION_COLUMNS)
     .eq('guild_id', key.guildId)
     .eq('command', key.command)
     .eq('actor_discord_user_id', key.actorDiscordUserId)
@@ -565,7 +576,7 @@ export async function listPersistentSessions(
     () => {
       let query = db
         .from('guild_interaction_sessions')
-        .select('*')
+        .select(SESSION_COLUMNS)
         .gt('expires_at', iso(Date.now()));
       if (filter.command !== undefined) query = query.eq('command', filter.command);
       if (filter.guildId !== undefined) query = query.eq('guild_id', filter.guildId);
@@ -640,7 +651,7 @@ export async function listPersistentReplays(): Promise<PersistentReplay[]> {
     'List interaction replays',
     () => db
       .from('guild_interaction_replays')
-      .select('*')
+      .select(REPLAY_COLUMNS)
       .gt('expires_at', iso(Date.now())) as unknown as PagedStateQuery<unknown>,
     ['guild_id', 'actor_discord_user_id', 'nonce', 'action_key'],
   );
@@ -802,7 +813,7 @@ async function readChallengeDetailsMap(rows: readonly unknown[]): Promise<Map<st
       'Read challenge details',
       () => db
         .from('guild_interaction_sessions')
-        .select('*')
+        .select(SESSION_COLUMNS)
         .eq('command', CHALLENGE_DETAILS_COMMAND)
         .in('nonce', chunk)
         .gt('expires_at', iso(Date.now())) as unknown as PagedStateQuery<unknown>,
@@ -906,7 +917,7 @@ export async function readVerificationChallenge(
 
   let query = db
     .from('verification_challenges')
-    .select('*')
+    .select(CHALLENGE_COLUMNS)
     .eq('guild_id', key.guildId)
     .eq('discord_user_id', key.discordUserId)
     .eq('status', 'active')
@@ -957,7 +968,7 @@ export async function listVerificationChallenges(
   const data = await readPagedStateRows<unknown>(
     'List verification challenges',
     () => {
-      let query = db.from('verification_challenges').select('*').eq('status', 'active');
+      let query = db.from('verification_challenges').select(CHALLENGE_COLUMNS).eq('status', 'active');
       if (key.guildId !== undefined) query = query.eq('guild_id', key.guildId);
       if (key.discordUserId !== undefined) query = query.eq('discord_user_id', key.discordUserId);
       return query as unknown as PagedStateQuery<unknown>;
@@ -1087,7 +1098,7 @@ export async function readRuntimeLease(key: RuntimeLeaseIdentity): Promise<Runti
   if (db === null) return leases.get(leaseKey(key)) ?? null;
   const { data, error } = await db
     .from('guild_runtime_leases')
-    .select('*')
+    .select(LEASE_COLUMNS)
     .eq('lease_kind', key.leaseKind)
     .eq('scope', key.scope)
     .maybeSingle();
@@ -1137,7 +1148,7 @@ export async function acquireRuntimeLease(input: {
       },
       { onConflict: 'lease_kind,scope', ignoreDuplicates: true },
     )
-    .select()
+    .select(LEASE_COLUMNS)
     .maybeSingle();
   requireOk(insertError, 'Acquire runtime lease');
   if (inserted !== null) {
@@ -1167,7 +1178,7 @@ export async function acquireRuntimeLease(input: {
   } else if (existing !== null) {
     query = query.eq('owner_id', existing.ownerId).lt('expires_at', iso(now));
   }
-  const { data: updated, error: updateError } = await query.select().maybeSingle();
+  const { data: updated, error: updateError } = await query.select(LEASE_COLUMNS).maybeSingle();
   requireOk(updateError, 'Acquire runtime lease');
   const acquired = parseLeaseRow(updated);
   if (acquired === null) return { kind: 'held', lease: existing };
@@ -1253,7 +1264,7 @@ export async function readBrawlToolsRefreshMarker(
   if (db === null) return brawltoolsRefreshMarkers.get(clubTag) ?? null;
   const { data, error } = await db
     .from('brawltools_refresh_markers')
-    .select('*')
+    .select(MARKER_COLUMNS)
     .eq('club_tag', clubTag)
     .maybeSingle();
   requireOk(error, 'Read BrawlTools refresh marker');
