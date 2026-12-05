@@ -197,6 +197,7 @@ export function rankByTrophies(members: readonly MemberDetail[]): LeaderboardEnt
 export const HISTORY_PERIOD_DAYS: Readonly<Record<HistoryPeriod, number | null>> = {
   '7d': 7,
   '30d': 30,
+  '60d': 60,
   '90d': 90,
   all: null,
 };

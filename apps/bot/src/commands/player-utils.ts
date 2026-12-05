@@ -24,7 +24,7 @@ export const PLAYER_PERIOD_CHOICES: ReadonlyArray<{
 }> = [
   { name: '7 days', value: '7d' },
   { name: '30 days', value: '30d' },
-  { name: '90 days', value: '90d' },
+  { name: '60 days', value: '60d' },
   { name: 'All available history', value: 'all' },
 ];
 

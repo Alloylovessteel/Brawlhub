@@ -222,7 +222,7 @@ export interface ClubLogView {
   readonly enrichedFromBrawlTools?: boolean;
 }
 
-export type HistoryPeriod = '7d' | '30d' | '90d' | 'all';
+export type HistoryPeriod = '7d' | '30d' | '60d' | '90d' | 'all';
 
 export interface HistoryPoint {
   readonly capturedAt: string;

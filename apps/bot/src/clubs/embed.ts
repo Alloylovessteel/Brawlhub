@@ -59,6 +59,7 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
 const HISTORY_LABELS: Readonly<Record<HistoryPeriod, string>> = {
   '7d': 'Last 7 days',
   '30d': 'Last 30 days',
+  '60d': 'Last 60 days',
   '90d': 'Last 90 days',
   all: 'All available history',
 };

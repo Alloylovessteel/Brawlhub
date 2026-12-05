@@ -129,6 +129,8 @@ function periodLabel(period: HistoryPeriod): string {
       return 'last 7 days';
     case '30d':
       return 'last 30 days';
+    case '60d':
+      return 'last 60 days';
     case '90d':
       return 'last 90 days';
     case 'all':

@@ -72,6 +72,8 @@ function cutoffForPeriod(
   }
   if (period === '7d') return nowMs - 7 * 86_400_000;
   if (period === '30d' || period === 'week') return nowMs - (period === 'week' ? 7 : 30) * 86_400_000;
+  if (period === '60d') return nowMs - 60 * 86_400_000;
+  if (period === '90d') return nowMs - 90 * 86_400_000;
   return startOfUtcDay(nowMs);
 }
 
