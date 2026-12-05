@@ -11,7 +11,12 @@ import { runManagedSync } from './sync/guard.js';
 import { registerDiscordAuthorizationEvents } from './discord/events.js';
 import { registerDiscordGrantRecheck } from './discord/grant-recheck.js';
 import { getGatewayIntents } from './discord/intents.js';
-import { markDiscordDisconnected, markDiscordReady } from './status/runtime.js';
+import {
+  getBotRuntimeSnapshot,
+  markDiscordDisconnected,
+  markDiscordReady,
+} from './status/runtime.js';
+import { recordBuildHeartbeat } from './status/heartbeat.js';
 import {
   refreshOverviewNow,
   startClubOverviewSchedule,
@@ -463,6 +468,9 @@ client.on('warn', (message: string) => {
 client.once('clientReady', async () => {
   markDiscordReady();
   logger.info(`Logged in as ${client.user?.tag ?? 'unknown'}`);
+  recordBuildHeartbeat({ startedAt: getBotRuntimeSnapshot().startedAt }).catch((error: unknown) => {
+    logger.warn('Could not record build heartbeat', { error: safeError(error, token) });
+  });
   registerCommands().catch((error: unknown) => {
     logger.error('Unexpected error while registering commands', { error: safeError(error, token) });
   });

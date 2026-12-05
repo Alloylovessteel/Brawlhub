@@ -141,6 +141,26 @@ npm run build
 npm start
 ```
 
+### Identify the deployed build
+
+Bake the commit into the image so `/help status` and the startup heartbeat can
+show it:
+
+```sh
+docker compose build --build-arg BRAWLHUB_COMMIT=$(git rev-parse --short HEAD) bot
+```
+
+The value is validated and stored in `bot_build_heartbeats` on startup. To see
+what is running without shell access to the container:
+
+```sql
+select application_version, build_commit, instance_id, started_at, recorded_at
+  from public.bot_build_heartbeats
+ where id = 'current';
+```
+
+If `build_commit` is null, the image was built without `BRAWLHUB_COMMIT`.
+
 Quality checks:
 
 ```sh
