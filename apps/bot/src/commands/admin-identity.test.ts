@@ -147,6 +147,75 @@ function confirmationCustomId(
   return customId;
 }
 
+describe('verification permission context', () => {
+  it('authorizes a staff link through guild roles', async () => {
+    await handleTag(interaction());
+
+    expect(mocks.requireGlobalPermission).toHaveBeenCalledWith(ACTOR_ID, 'members:verify', {
+      guildId: GUILD_ID,
+      memberPermissions: null,
+      memberRoleIds: null,
+      isGuildOwner: true,
+      discordUsername: 'staff',
+    });
+  });
+
+  it('authorizes unverify-all through guild roles', async () => {
+    await handleUnverifyAll(interaction());
+
+    expect(mocks.requireGlobalPermission).toHaveBeenCalledWith(
+      ACTOR_ID,
+      'members:verify',
+      expect.objectContaining({ guildId: GUILD_ID, isGuildOwner: true }),
+    );
+  });
+
+  it('re-checks guild roles when confirming unverify-all', async () => {
+    const first = interaction();
+    await handleUnverifyAll(first);
+    const component = componentInteraction(confirmationCustomId(first, 'unverify-all'));
+
+    await handleUnverifyAllComponent(component);
+
+    expect(mocks.requireGlobalPermission).toHaveBeenLastCalledWith(
+      ACTOR_ID,
+      'members:verify',
+      expect.objectContaining({ guildId: GUILD_ID, isGuildOwner: true }),
+    );
+  });
+
+  it('keeps the global-only check for staff links in DMs', async () => {
+    const dm = interaction() as unknown as Record<string, unknown>;
+    dm.guild = null;
+    dm.guildId = null;
+
+    await handleTag(dm as unknown as ChatInputCommandInteraction);
+
+    expect(mocks.requireGlobalPermission).toHaveBeenCalledWith(ACTOR_ID, 'members:verify', {
+      discordUsername: 'staff',
+    });
+  });
+
+  it('keeps the global-only check for unverify-all in DMs', async () => {
+    const dm = interaction() as unknown as Record<string, unknown>;
+    dm.guild = null;
+    dm.guildId = null;
+    await handleUnverifyAll(dm as unknown as ChatInputCommandInteraction);
+    expect(mocks.requireGlobalPermission).toHaveBeenLastCalledWith(ACTOR_ID, 'members:verify', {
+      discordUsername: 'staff',
+    });
+
+    const component = componentInteraction(confirmationCustomId(dm as never, 'unverify-all'));
+    component.guild = null;
+    component.guildId = null;
+    await handleUnverifyAllComponent(component);
+
+    expect(mocks.requireGlobalPermission).toHaveBeenLastCalledWith(ACTOR_ID, 'members:verify', {
+      discordUsername: 'staff',
+    });
+  });
+});
+
 describe('staff link role reconciliation', () => {
   it('reconciles auto roles after a successful staff link', async () => {
     const value = interaction();

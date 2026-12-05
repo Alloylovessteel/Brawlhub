@@ -248,6 +248,20 @@ function requireTrueGlobalPermission(
   });
 }
 
+/**
+ * In a guild, verification changes may be authorized by the guild owner,
+ * Administrator permission or a mapped admin role, like the other member
+ * commands. A DM has no guild context, so it keeps the stricter global check.
+ */
+function requireMemberVerifyPermission(
+  interaction: ChatInputCommandInteraction | CommandComponentInteraction,
+): Promise<AdminActor> {
+  if (interaction.guildId === null || interaction.guildId === undefined) {
+    return requireTrueGlobalPermission(interaction);
+  }
+  return requireGlobalPermission(interaction.user.id, 'members:verify', permissionContext(interaction));
+}
+
 function linksEmbed(links: RegisteredLinkView[], title: string): EmbedBuilder {
   const lines = links.slice(0, 25).map((link) => {
     const label = link.isMain ? mdBold('MAIN') : 'Alt';
@@ -264,7 +278,7 @@ function linksEmbed(links: RegisteredLinkView[], title: string): EmbedBuilder {
 export async function handleTag(interaction: ChatInputCommandInteraction): Promise<void> {
   await interaction.deferReply({ flags: 64 });
   try {
-    const actor = await requireTrueGlobalPermission(interaction);
+    const actor = await requireMemberVerifyPermission(interaction);
     const user = interaction.options.getUser('user', true);
     const tag = interaction.options.getString('tag', true);
     const reason = interaction.options.getString('reason');
@@ -432,7 +446,7 @@ export async function handleUnverifyOneComponent(interaction: CommandComponentIn
 export async function handleUnverifyAll(interaction: ChatInputCommandInteraction): Promise<void> {
   await interaction.deferReply({ flags: 64 });
   try {
-    const actor = await requireTrueGlobalPermission(interaction);
+    const actor = await requireMemberVerifyPermission(interaction);
     const user = interaction.options.getUser('user', true);
     const links = await listGuildVerifiedLinks(interaction.guildId ?? '');
     if (!links.some((link) => link.discordUserId === user.id)) {
@@ -467,7 +481,7 @@ export async function handleUnverifyAllComponent(interaction: CommandComponentIn
   await interaction.deferUpdate();
   try {
     const pending = await pendingAll.take(action.nonce, interaction.user.id, interaction.guildId);
-    await requireTrueGlobalPermission(interaction);
+    await requireMemberVerifyPermission(interaction);
     if (action.kind === 'cancel') {
       await interaction.editReply({ content: 'Cancelled.', components: [], embeds: [] });
       return;
