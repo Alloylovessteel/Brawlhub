@@ -30,6 +30,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        BRAWLHUB_COMMIT: ${BRAWLHUB_COMMIT:-}
     image: brawlhub:local
     command: sh -c "npm run build --workspace @brawlhub/web && npm run start --workspace @brawlhub/web"
     env_file:

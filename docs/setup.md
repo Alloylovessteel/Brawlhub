@@ -161,6 +161,56 @@ select application_version, build_commit, instance_id, started_at, recorded_at
 
 If `build_commit` is null, the image was built without `BRAWLHUB_COMMIT`.
 
+### Deploy a new build with Docker
+
+Run this from the repository root on the Docker host. It pulls the code, bakes
+the commit into the image, applies pending migrations with the new image, then
+recreates the bot. `.env` is only re-read on recreate, so edit it first if a
+value changed.
+
+```sh
+cd /path/to/Brawlhub
+
+git fetch origin
+git checkout main
+git pull --ff-only origin main
+
+# .env is not reloaded by `restart`; this must happen before recreate.
+grep -E '^(SYNC_INTERVAL_MINUTES|BATTLE_RAW_RETENTION_DAYS|BATTLE_ROW_RETENTION_DAYS)=' .env
+
+export BRAWLHUB_COMMIT=$(git rev-parse --short HEAD)
+
+# Rebuild the bot image (and the web image when that profile is used).
+docker compose --profile web build bot web
+
+# Apply migrations using the freshly built image.
+docker compose run --rm bot npm run db:migrate
+
+# Recreate the containers so they use the new image and re-read .env.
+docker compose --profile web up -d --force-recreate
+
+# Optional: remove old dangling images from previous builds.
+docker image prune -f
+
+docker compose ps
+docker compose logs --tail=50 bot
+```
+
+If the server only runs the bot, the same commands work without
+`--profile web`:
+
+```sh
+export BRAWLHUB_COMMIT=$(git rev-parse --short HEAD)
+docker compose build bot
+docker compose run --rm bot npm run db:migrate
+docker compose up -d --force-recreate bot
+docker image prune -f
+```
+
+Both services share the `brawlhub:local` image tag, so always build them
+together (or rebuild the bot last) and always pass the same
+`BRAWLHUB_COMMIT` to keep the heartbeat accurate.
+
 Quality checks:
 
 ```sh
