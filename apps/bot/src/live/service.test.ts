@@ -90,7 +90,18 @@ function createDb(responder: (call: ResponderCall) => unknown) {
     };
     return builder;
   });
-  return { db: { from }, calls };
+  const rpc = vi.fn((name: string, params: unknown) => {
+    const call: ResponderCall = {
+      table: `rpc:${name}`,
+      op: 'select',
+      args: [params],
+      payloads: [params],
+      filters: [],
+    };
+    calls.push(call);
+    return Promise.resolve(responder(call) ?? { data: null, error: null });
+  });
+  return { db: { from, rpc }, calls };
 }
 
 const NOW = new Date('2026-11-22T12:00:00.000Z');

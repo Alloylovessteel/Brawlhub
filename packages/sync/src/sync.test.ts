@@ -210,6 +210,9 @@ function withInfrastructureHandlers(handlers: Record<string, Handler>): Record<s
       data: (call.payload as { p_token: string }).p_token,
     }),
     'rpc:assert_sync_lock_ownership': () => ({ data: true }),
+    'rpc:latest_club_snapshot_hashes': () => ({ data: [] }),
+    'rpc:latest_player_snapshot_hashes': () => ({ data: [] }),
+    'rpc:set_player_last_battle_at': () => ({ data: 0 }),
     'rpc:apply_membership_transition': () => ({ data: 'event-rpc-1' }),
     'rpc:apply_club_role_change': () => ({ data: 'role-change-1' }),
     'rpc:list_oldest_unsent_membership_events': () => ({ data: [] }),
@@ -368,8 +371,16 @@ function setupSuccessfulSync(options: {
       'sync_runs:upsert': () => ({ data: [{ id: 'run-1' }] }),
       'sync_runs:insert': () => ({ data: [{ id: 'run-forced' }] }),
       'sync_runs:update': () => ({ data: [{ id: 'run-1' }] }),
-      'players:select': () => ({ data: { id: 'player-1', tag: 'G2P9', name: 'Player One' } }),
-      'players:upsert': () => ({ data: [{ id: 'player-1' }] }),
+      'players:select': (call) => {
+        const row = { id: 'player-1', tag: 'G2P9', name: 'Player One', last_battle_at: null };
+        return call.mode === 'array' ? { data: [row] } : { data: row };
+      },
+      'players:upsert': (call) => {
+        const rows = (Array.isArray(call.payload) ? call.payload : [call.payload]) as Array<{
+          tag: string;
+        }>;
+        return { data: rows.map((row) => ({ id: 'player-1', tag: row.tag })) };
+      },
       'club_memberships:select': (call) => {
         const openRow = state.membershipOpen
           ? {
@@ -433,7 +444,7 @@ function setupSuccessfulSync(options: {
         }
         return { data: [{ id: state.events.get(key) }] };
       },
-      'club_snapshots:select': () => {
+      'rpc:latest_club_snapshot_hashes': () => {
         if (options.failFirstSnapshot === true && state.firstSnapshotSelect) {
           state.firstSnapshotSelect = false;
           throw new Error('simulated database outage');
@@ -441,19 +452,32 @@ function setupSuccessfulSync(options: {
         return {
           data:
             state.clubHash === undefined
-              ? null
-              : [{ payload_hash: state.clubHash, sync_run_id: state.snapshotRunId }],
+              ? []
+              : [
+                  {
+                    club_id: 'club-1',
+                    payload_hash: state.clubHash,
+                    run_status: state.snapshotRunStatus ?? null,
+                    member_count: null,
+                  },
+                ],
         };
       },
       'club_snapshots:upsert': (call) => {
         state.clubHash = String(call.payload.payload_hash);
         return { data: [] };
       },
-      'player_snapshots:select': () => ({
+      'rpc:latest_player_snapshot_hashes': () => ({
         data:
           state.playerHash === undefined
-            ? null
-            : [{ payload_hash: state.playerHash, sync_run_id: state.snapshotRunId }],
+            ? []
+            : [
+                {
+                  player_id: 'player-1',
+                  payload_hash: state.playerHash,
+                  run_status: state.snapshotRunStatus ?? null,
+                },
+              ],
       }),
       'player_snapshots:upsert': (call) => {
         state.playerHash = String(call.payload.payload_hash);
@@ -501,6 +525,7 @@ function setupBattleSync(input: {
     };
   };
   fake.state.handlers['players:update'] = () => ({ data: [] });
+  fake.state.handlers['rpc:set_player_last_battle_at'] = () => ({ data: 1 });
   const stored = new Set(input.storedBattleTimes ?? []);
   fake.state.handlers['player_battles:upsert'] = (call) => {
     const rows = (Array.isArray(call.payload) ? call.payload : [call.payload]) as Array<{
@@ -1345,12 +1370,18 @@ describe('runSync', () => {
         'sync_runs:select': () => ({ data: null }),
         'sync_runs:upsert': () => ({ data: [{ id: 'run-1' }] }),
         'sync_runs:update': () => ({ data: [] }),
-        'players:select': () => ({ data: { id: 'player-1', tag: 'G2P9', name: 'Player One' } }),
-        'players:upsert': () => ({ data: [{ id: 'player-1' }] }),
+        'players:select': (call) => {
+          const row = { id: 'player-1', tag: 'G2P9', name: 'Player One', last_battle_at: null };
+          return call.mode === 'array' ? { data: [row] } : { data: row };
+        },
+        'players:upsert': (call) => {
+          const rows = (Array.isArray(call.payload) ? call.payload : [call.payload]) as Array<{
+            tag: string;
+          }>;
+          return { data: rows.map((row) => ({ id: 'player-1', tag: row.tag })) };
+        },
         'club_memberships:select': () => ({ data: [] }),
-        'club_snapshots:select': () => ({ data: null }),
         'club_snapshots:upsert': () => ({ data: [] }),
-        'player_snapshots:select': () => ({ data: null }),
         'player_snapshots:upsert': () => ({ data: [] }),
       }),
     );
@@ -1465,8 +1496,8 @@ describe('runSync', () => {
       onConflict: 'player_id,battle_key',
       ignoreDuplicates: true,
     });
-    expect(callsFor('players', 'update')[0]?.payload).toEqual({
-      last_battle_at: '2026-01-01T00:10:00.000Z',
+    expect(callsFor('rpc:set_player_last_battle_at', 'select')[0]?.payload).toEqual({
+      p_updates: [{ player_id: 'player-1', last_battle_at: '2026-01-01T00:10:00.000Z' }],
     });
   });
 
@@ -1482,7 +1513,7 @@ describe('runSync', () => {
     expect(result.status).toBe('completed');
     expect(result.battlesCollected).toBe(0);
     expect(callsFor('player_battles', 'upsert')[0]?.payload).toHaveLength(2);
-    expect(callsFor('players', 'update')).toHaveLength(0);
+    expect(callsFor('rpc:set_player_last_battle_at', 'select')).toHaveLength(0);
   });
 
   it('does not rewrite a last_battle_at returned with a +00:00 offset for the same instant', async () => {
@@ -1495,7 +1526,7 @@ describe('runSync', () => {
     const result = await runSync({ now: T0, guildId: 'guild-test' });
 
     expect(result.status).toBe('completed');
-    expect(callsFor('players', 'update')).toHaveLength(0);
+    expect(callsFor('rpc:set_player_last_battle_at', 'select')).toHaveLength(0);
   });
 
   it('writes all fetched battles when last_battle_at is unknown', async () => {
@@ -1523,7 +1554,7 @@ describe('runSync', () => {
       battle_time: string;
     }>;
     expect(payload.map((row) => row.battle_time)).toContain('2026-01-01T00:05:00.000Z');
-    expect(callsFor('players', 'update')).toHaveLength(0);
+    expect(callsFor('rpc:set_player_last_battle_at', 'select')).toHaveLength(0);
   });
 });
 
@@ -1532,7 +1563,7 @@ describe('collectBattleLogs fencing', () => {
     setHandlers({
       'player_battles:upsert': () => ({ data: [{ id: 'battle-1' }] }),
       'players:select': () => ({ data: { last_battle_at: null } }),
-      'players:update': () => ({ data: [] }),
+      'rpc:set_player_last_battle_at': () => ({ data: 0 }),
     });
     const controller = new AbortController();
     const getBattleLog = vi.fn(async () => {
@@ -1559,7 +1590,7 @@ describe('collectBattleLogs fencing', () => {
     ).rejects.toThrow(/lock lost/i);
 
     expect(getBattleLog).toHaveBeenCalledTimes(1);
-    expect(assertBeforeWrite).toHaveBeenCalledTimes(1);
+    expect(assertBeforeWrite).not.toHaveBeenCalled();
     expect(callsFor('player_battles', 'upsert')).toHaveLength(0);
   });
 });

@@ -55,6 +55,13 @@ const MAX_OPEN_MEMBERSHIP_PAGES = 100;
 /** Bounded fan-out for independent API reads and idempotent DB writes. */
 const SYNC_FETCH_CONCURRENCY = 6;
 const SYNC_WRITE_CONCURRENCY = 6;
+/**
+ * Rows per batched PostgREST request. One request for many players replaces a
+ * round trip per player while keeping request bodies under proxy limits.
+ */
+const PLAYER_WRITE_BATCH_SIZE = 200;
+const SNAPSHOT_READ_BATCH_SIZE = 200;
+const BATTLE_WRITE_BATCH_SIZE = 200;
 
 type EventType = 'join' | 'leave' | 'transfer';
 
@@ -134,10 +141,25 @@ export interface CollectBattleLogsOptions {
   readonly fence?: AbortSignal;
 }
 
+interface PlayerBattleRow {
+  player_id: string;
+  sync_run_id: string | null;
+  battle_time: string;
+  battle_key: string;
+  mode: string | null;
+  map: string | null;
+  battle_type: string | null;
+  result: string | null;
+  trophy_change: number | null;
+  raw: Record<string, unknown>;
+}
+
 /**
  * Shared battle-log collector for scheduled sync and opted-in live tracking.
- * Every valid official battle is offered to the deduped `player_battles` write;
- * a late-arriving older battle is never discarded just because a newer one was
+ * Battles are fetched per player, then written in row chunks so a 256-player
+ * sync makes a handful of database requests instead of one per player. Every
+ * valid official battle is offered to the deduped `player_battles` write; a
+ * late-arriving older battle is never discarded just because a newer one was
  * already seen. Only genuinely inserted rows are counted.
  */
 export async function collectBattleLogs(
@@ -150,7 +172,27 @@ export async function collectBattleLogs(
 ): Promise<number> {
   const byPlayer = new Map<string, string>();
   for (const state of states) byPlayer.set(state.playerId, state.tag);
-  let inserted = 0;
+
+  const emit = (row: PlayerBattleRow): void => {
+    options.onCollected?.({
+      playerId: row.player_id,
+      key: row.battle_key,
+      battleTime: row.battle_time,
+      mode: row.mode,
+      map: row.map,
+      battleType: row.battle_type,
+      result: row.result,
+      trophyChange: row.trophy_change,
+      raw: row.raw,
+    });
+  };
+
+  const pending: Array<{
+    playerId: string;
+    tag: string;
+    rows: PlayerBattleRow[];
+    latest: string | null;
+  }> = [];
 
   await mapWithConcurrency(
     [...byPlayer.entries()],
@@ -170,7 +212,7 @@ export async function collectBattleLogs(
       }
 
       const rows = items
-        .map((item) => {
+        .map((item): PlayerBattleRow | null => {
           const battleTime = parseBattleTime(item.battleTime);
           if (battleTime === null) return null;
           return {
@@ -189,44 +231,10 @@ export async function collectBattleLogs(
             raw: item as unknown as Record<string, unknown>,
           };
         })
-        .filter((row): row is NonNullable<typeof row> => row !== null);
+        .filter((row): row is PlayerBattleRow => row !== null);
       if (rows.length === 0) return;
 
-      const emit = (row: NonNullable<typeof rows[number]>): void => {
-        options.onCollected?.({
-          playerId: row.player_id,
-          key: row.battle_key,
-          battleTime: row.battle_time,
-          mode: row.mode,
-          map: row.map,
-          battleType: row.battle_type,
-          result: row.result,
-          trophyChange: row.trophy_change,
-          raw: row.raw,
-        });
-      };
       if (options.emitAllBattles === true) {
-        for (const row of rows) emit(row);
-      }
-
-      await options.assertBeforeWrite?.();
-      const result = await db
-        .from('player_battles')
-        .upsert(rows, { onConflict: 'player_id,battle_key', ignoreDuplicates: true })
-        .select('id');
-      if (result.error) {
-        log.warn('Battle log write failed', {
-          tag,
-          syncRunId,
-          reason: result.error.message,
-        });
-        options.onError?.({ playerId, tag, phase: 'write', error: result.error });
-        return;
-      }
-      const insertedRows = Array.isArray(result.data) ? result.data : [];
-      inserted += insertedRows.length;
-
-      if (options.emitAllBattles !== true) {
         for (const row of rows) emit(row);
       }
 
@@ -234,36 +242,89 @@ export async function collectBattleLogs(
         if (max === null) return row.battle_time;
         return row.battle_time > max ? row.battle_time : max;
       }, null);
-      if (latest !== null) {
-        const { data: current } = await db
-          .from('players')
-          .select('last_battle_at')
-          .eq('id', playerId)
-          .maybeSingle();
-        const currentValue = typeof current?.last_battle_at === 'string' ? current.last_battle_at : null;
-        // PostgREST returns timestamptz as `+00:00` while `latest` is a `Z`
-        // ISO string. Compare instants, never the raw strings: equal moments
-        // would otherwise look newer because `Z` sorts after `+`.
-        const latestMs = Date.parse(latest);
-        const currentMs = currentValue === null ? Number.NaN : Date.parse(currentValue);
-        if (!Number.isFinite(currentMs) || latestMs > currentMs) {
-          await options.assertBeforeWrite?.();
-          const { error: updateError } = await db
-            .from('players')
-            .update({ last_battle_at: latest })
-            .eq('id', playerId);
-          if (updateError) {
-            log.warn('Could not update player last_battle_at', {
-              tag,
-              syncRunId,
-              reason: updateError.message,
-            });
-          }
-        }
-      }
+      pending.push({ playerId, tag, rows, latest });
     },
     options.fence,
   );
+
+  if (pending.length === 0) return 0;
+
+  // One chunked read for every player's stored cutoff instead of a read per player.
+  const lastBattleById = new Map<string, string | null>();
+  for (const chunk of chunkArray(pending.map((item) => item.playerId), BATTLE_WRITE_BATCH_SIZE)) {
+    const result = await db.from('players').select('id, last_battle_at').in('id', chunk);
+    requireOk(result.error, 'Read player last battle times');
+    for (const row of (Array.isArray(result.data) ? result.data : []) as Array<{
+      id?: unknown;
+      last_battle_at?: unknown;
+    }>) {
+      if (typeof row.id === 'string') {
+        lastBattleById.set(
+          row.id,
+          typeof row.last_battle_at === 'string' ? row.last_battle_at : null,
+        );
+      }
+    }
+  }
+
+  const failedPlayers = new Set<string>();
+  let inserted = 0;
+  const rows = pending.flatMap((item) => item.rows);
+  for (const chunk of chunkArray(rows, BATTLE_WRITE_BATCH_SIZE)) {
+    await options.assertBeforeWrite?.();
+    const result = await db
+      .from('player_battles')
+      .upsert(chunk, { onConflict: 'player_id,battle_key', ignoreDuplicates: true })
+      .select('id');
+    if (result.error) {
+      for (const playerId of new Set(chunk.map((row) => row.player_id))) {
+        failedPlayers.add(playerId);
+        const tag = byPlayer.get(playerId) ?? '';
+        log.warn('Battle log write failed', {
+          tag,
+          syncRunId,
+          reason: result.error.message,
+        });
+        options.onError?.({ playerId, tag, phase: 'write', error: result.error });
+      }
+      continue;
+    }
+    inserted += Array.isArray(result.data) ? result.data.length : 0;
+    if (options.emitAllBattles !== true) {
+      for (const row of chunk) emit(row);
+    }
+  }
+
+  const updates: Array<{ player_id: string; last_battle_at: string }> = [];
+  for (const item of pending) {
+    if (item.latest === null || failedPlayers.has(item.playerId)) continue;
+    const current = lastBattleById.get(item.playerId);
+    // PostgREST returns timestamptz as `+00:00` while `latest` is a `Z`
+    // ISO string. Compare instants, never the raw strings: equal moments
+    // would otherwise look newer because `Z` sorts after `+`.
+    const latestMs = Date.parse(item.latest);
+    const currentMs = current === null || current === undefined ? Number.NaN : Date.parse(current);
+    if (!Number.isFinite(currentMs) || latestMs > currentMs) {
+      updates.push({ player_id: item.playerId, last_battle_at: item.latest });
+    }
+  }
+
+  // One RPC per chunk; the function uses GREATEST so a race with live
+  // tracking or another sync cannot move the timestamp backwards.
+  for (const chunk of chunkArray(updates, PLAYER_WRITE_BATCH_SIZE)) {
+    await options.assertBeforeWrite?.();
+    const { error: updateError } = await db.rpc('set_player_last_battle_at', {
+      p_updates: chunk,
+    });
+    if (updateError) {
+      const tags = chunk.map((row) => byPlayer.get(row.player_id) ?? '');
+      log.warn('Could not update player last_battle_at', {
+        tags,
+        syncRunId,
+        reason: updateError.message,
+      });
+    }
+  }
 
   return inserted;
 }
@@ -368,11 +429,6 @@ interface OpenMembershipRow {
   club_id: string;
   player_id: string;
   role: string | null;
-}
-
-interface SnapshotHashRow {
-  payload_hash: string;
-  sync_run_id?: string | null;
 }
 
 interface PendingEventRow {
@@ -569,6 +625,14 @@ async function mapWithConcurrency<T, R>(
     throw new Error('Sync lock lost while work was in progress; aborting run');
   }
   return results;
+}
+
+function chunkArray<T>(items: readonly T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < items.length; index += size) {
+    chunks.push(items.slice(index, index + size));
+  }
+  return chunks;
 }
 
 function readPositiveEnv(name: string, fallback: number): number {
@@ -1253,45 +1317,101 @@ async function fetchPlayerProfile(
   }
 }
 
-async function upsertPlayer(
+interface PlayerIdentityRow {
+  id: string;
+  tag: string;
+  last_battle_at: string | null;
+}
+
+/** Read every roster player identity in chunks instead of one query per player. */
+async function readPlayersByTags(
+  db: SupabaseClient,
+  tags: readonly string[],
+): Promise<Map<string, PlayerIdentityRow>> {
+  const byTag = new Map<string, PlayerIdentityRow>();
+  for (const chunk of chunkArray(tags, PLAYER_WRITE_BATCH_SIZE)) {
+    const result = await db.from('players').select('id, tag, last_battle_at').in('tag', chunk);
+    requireOk(result.error, 'Read players by tag');
+    for (const row of (Array.isArray(result.data) ? result.data : []) as PlayerIdentityRow[]) {
+      if (typeof row.id === 'string' && typeof row.tag === 'string') {
+        byTag.set(row.tag, row);
+      }
+    }
+  }
+  return byTag;
+}
+
+/**
+ * Upsert roster players in key-compatible batches. PostgREST builds one INSERT
+ * per request and requires every row to share the same key set, so rows are
+ * grouped by their API-profile keys before chunking.
+ */
+async function upsertPlayers(
   db: SupabaseClient,
   apiClient: BrawlStarsClient,
-  entry: RosterEntry,
+  entries: readonly RosterEntry[],
+  profiles: ReadonlyArray<Player | undefined>,
+  existingByTag: ReadonlyMap<string, PlayerIdentityRow>,
   nowIso: string,
   timeoutMs: number,
-  fullProfile?: Player,
   assertBeforeWrite?: () => Promise<void>,
-): Promise<string> {
-  const existing = await db.from('players').select('id').eq('tag', entry.tag).maybeSingle();
-  requireOk(existing.error, `Read player ${entry.tag}`);
+): Promise<Map<string, string>> {
+  const rows = await mapWithConcurrency(
+    entries,
+    SYNC_FETCH_CONCURRENCY,
+    async (entry, index) => {
+      const fullProfile = profiles[index];
+      const extra: Record<string, unknown> = {};
+      if (fullProfile !== undefined) {
+        Object.assign(extra, playerProfilePayload(fullProfile));
+      } else if (!existingByTag.has(entry.tag) && process.env.SYNC_ENRICH_NEW_PLAYERS === 'true') {
+        const player = await fetchPlayerProfile(apiClient, entry.tag, timeoutMs);
+        if (player !== undefined) {
+          Object.assign(extra, playerProfilePayload(player));
+        }
+      }
 
-  const extra: Record<string, unknown> = {};
-  if (fullProfile !== undefined) {
-    Object.assign(extra, playerProfilePayload(fullProfile));
-  } else if (existing.data === null && process.env.SYNC_ENRICH_NEW_PLAYERS === 'true') {
-    const player = await fetchPlayerProfile(apiClient, entry.tag, timeoutMs);
-    if (player !== undefined) {
-      Object.assign(extra, playerProfilePayload(player));
+      // Roster values remain authoritative for current club-member identity.
+      extra['name'] = entry.name;
+      extra['trophies'] = entry.trophies;
+      return { tag: entry.tag, ...extra, last_synced_at: nowIso };
+    },
+  );
+
+  const groups = new Map<string, Record<string, unknown>[]>();
+  for (const row of rows) {
+    const signature = Object.keys(row).sort().join('\u0000');
+    const group = groups.get(signature) ?? [];
+    group.push(row);
+    groups.set(signature, group);
+  }
+
+  const idsByTag = new Map<string, string>();
+  for (const group of groups.values()) {
+    for (const chunk of chunkArray(group, PLAYER_WRITE_BATCH_SIZE)) {
+      await assertBeforeWrite?.();
+      const result = await db
+        .from('players')
+        .upsert(chunk, { onConflict: 'tag' })
+        .select('id, tag');
+      requireOk(result.error, 'Upsert players');
+      for (const row of (Array.isArray(result.data) ? result.data : []) as Array<{
+        id?: unknown;
+        tag?: unknown;
+      }>) {
+        if (typeof row.id === 'string' && typeof row.tag === 'string') {
+          idsByTag.set(row.tag, row.id);
+        }
+      }
     }
   }
 
-  // Roster values remain authoritative for current club-member identity.
-  extra['name'] = entry.name;
-  extra['trophies'] = entry.trophies;
-
-  const payload: Record<string, unknown> = {
-    tag: entry.tag,
-    ...extra,
-    last_synced_at: nowIso,
-  };
-  await assertBeforeWrite?.();
-  const result = await db
-    .from('players')
-    .upsert(payload, { onConflict: 'tag' })
-    .select('id')
-    .single();
-  requireOk(result.error, `Upsert player ${entry.tag}`);
-  return requireRow<IdRow>(result.data, `Upsert player ${entry.tag}`).id;
+  for (const entry of entries) {
+    if (!idsByTag.has(entry.tag)) {
+      throw new Error(`Upsert player ${entry.tag}: no row returned`);
+    }
+  }
+  return idsByTag;
 }
 
 async function readOpenMembershipsForClubs(
@@ -1515,33 +1635,73 @@ async function claimNotification(
   return typeof result.data === 'string' && result.data.length > 0 ? result.data : null;
 }
 
+interface SnapshotLatest {
+  payload_hash: string | null;
+  run_status: string | null;
+  member_count: number | null;
+}
+
+/** One RPC per chunk returns the latest snapshot digest for many entities. */
+async function readLatestClubSnapshots(
+  db: SupabaseClient,
+  clubIds: readonly string[],
+): Promise<Map<string, SnapshotLatest>> {
+  const byClub = new Map<string, SnapshotLatest>();
+  for (const chunk of chunkArray(clubIds, SNAPSHOT_READ_BATCH_SIZE)) {
+    const result = await db.rpc('latest_club_snapshot_hashes', { p_club_ids: chunk });
+    requireOk(result.error, 'Read latest club snapshot hashes');
+    for (const row of (Array.isArray(result.data) ? result.data : []) as Array<{
+      club_id?: unknown;
+      payload_hash?: unknown;
+      run_status?: unknown;
+      member_count?: unknown;
+    }>) {
+      if (typeof row.club_id !== 'string') continue;
+      byClub.set(row.club_id, {
+        payload_hash: typeof row.payload_hash === 'string' ? row.payload_hash : null,
+        run_status: typeof row.run_status === 'string' ? row.run_status : null,
+        member_count: typeof row.member_count === 'number' ? row.member_count : null,
+      });
+    }
+  }
+  return byClub;
+}
+
+async function readLatestPlayerSnapshots(
+  db: SupabaseClient,
+  playerIds: readonly string[],
+): Promise<Map<string, SnapshotLatest>> {
+  const byPlayer = new Map<string, SnapshotLatest>();
+  for (const chunk of chunkArray(playerIds, SNAPSHOT_READ_BATCH_SIZE)) {
+    const result = await db.rpc('latest_player_snapshot_hashes', { p_player_ids: chunk });
+    requireOk(result.error, 'Read latest player snapshot hashes');
+    for (const row of (Array.isArray(result.data) ? result.data : []) as Array<{
+      player_id?: unknown;
+      payload_hash?: unknown;
+      run_status?: unknown;
+    }>) {
+      if (typeof row.player_id !== 'string') continue;
+      byPlayer.set(row.player_id, {
+        payload_hash: typeof row.payload_hash === 'string' ? row.payload_hash : null,
+        run_status: typeof row.run_status === 'string' ? row.run_status : null,
+        member_count: null,
+      });
+    }
+  }
+  return byPlayer;
+}
+
 async function writeSnapshot(
   db: SupabaseClient,
   write: SnapshotWrite,
+  latest: SnapshotLatest | null,
   assertBeforeWrite?: () => Promise<void>,
 ): Promise<boolean> {
-  const latestResult = await db
-    .from(write.table)
-    .select('payload_hash, sync_run_id')
-    .eq(write.entityColumn, write.entityId)
-    .order('captured_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  requireOk(latestResult.error, `Read latest ${write.table}`);
-  const latest = (latestResult.data ?? null) as SnapshotHashRow | null;
-  if (write.force !== true && latest?.payload_hash === write.hash) {
+  if (write.force !== true && latest !== null && latest.payload_hash === write.hash) {
     // A snapshot from a failed/running run must not suppress the identical
     // payload in a later completed run: history only trusts completed runs.
-    const runId = latest.sync_run_id;
-    if (typeof runId !== 'string' || runId === '') return false;
-    const runResult = await db
-      .from('sync_runs')
-      .select('status')
-      .eq('id', runId)
-      .maybeSingle();
-    requireOk(runResult.error, 'Read snapshot run status');
-    const status = (runResult.data as { status?: unknown } | null)?.status;
-    if (status === undefined || status === 'completed') return false;
+    // A missing run status is also treated as untrusted.
+    if (latest.run_status === null || latest.run_status === 'completed') return false;
     // The matching hash came from an untrusted run; write a valid snapshot.
   }
 
@@ -1559,26 +1719,6 @@ async function writeSnapshot(
   });
   requireOk(result.error, `Write ${write.table}`);
   return true;
-}
-
-/**
- * Reads the last stored member count for one club from its snapshots. The club
- * id comes from this sync's registered-club set, so the read is guild-scoped.
- */
-async function readPreviousMemberCount(
-  db: SupabaseClient,
-  clubId: string,
-): Promise<number | undefined> {
-  const result = await db
-    .from('club_snapshots')
-    .select('member_count')
-    .eq('club_id', clubId)
-    .order('captured_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  requireOk(result.error, `Read latest club snapshot for ${clubId}`);
-  const value = (result.data as { member_count?: unknown } | null)?.member_count;
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
 /** Idempotent capacity open/close record; ordinary count changes are ignored. */
@@ -2179,24 +2319,28 @@ export async function runSync(options: RunSyncOptions = {}): Promise<SyncResult>
         : [{ tag: entry.tag, name: entry.name, reason: result.failure }];
     });
     await assertOwnership('player upserts');
-    const states = await mapWithConcurrency(
-      rosterEntries,
-      SYNC_WRITE_CONCURRENCY,
-      async (entry, index) => {
-        const playerId = await upsertPlayer(
-          db,
-          apiClient,
-          entry,
-          nowIso,
-          apiTimeoutMs,
-          profileResults[index]?.profile,
-          () => assertOwnership(`player upsert for ${entry.tag}`),
-        );
-        counters.playersUpserted += 1;
-        return { ...entry, playerId };
-      },
-      lockRenewal.signal,
+    const existingPlayers = await readPlayersByTags(
+      db,
+      rosterEntries.map((entry) => entry.tag),
     );
+    const playerIdsByTag = await upsertPlayers(
+      db,
+      apiClient,
+      rosterEntries,
+      profileResults.map((result) => result.profile),
+      existingPlayers,
+      nowIso,
+      apiTimeoutMs,
+      () => assertOwnership('player upsert batch'),
+    );
+    const states = rosterEntries.map((entry) => {
+      const playerId = playerIdsByTag.get(entry.tag);
+      if (playerId === undefined) {
+        throw new Error(`Player ${entry.tag} was not stored`);
+      }
+      return { ...entry, playerId };
+    });
+    counters.playersUpserted = rosterEntries.length;
     await assertOwnership('membership writes');
     memberCounts = {
       membersExpected: roster.size,
@@ -2349,14 +2493,20 @@ export async function runSync(options: RunSyncOptions = {}): Promise<SyncResult>
       .slice(0, MAX_NOTIFICATIONS_PER_SYNC);
 
     // 5. Capacity transitions and snapshots (snapshots are skipped when the
-    //    payload digest is unchanged). Read the previous count before writing
-    //    the new snapshot so the comparison uses stored history.
+    //    payload digest is unchanged). Latest digests are read in one batch per
+    //    entity type instead of one query per player, and the previous member
+    //    count comes from the same club snapshot row.
     await assertOwnership('snapshot writes');
+    const latestClubSnapshots =
+      options.captureBoundarySnapshots === true
+        ? new Map<string, SnapshotLatest>()
+        : await readLatestClubSnapshots(db, fetched.map((club) => club.row.id));
     await mapWithConcurrency(
       fetched,
       SYNC_WRITE_CONCURRENCY,
       async (club) => {
-        const previousCount = await readPreviousMemberCount(db, club.row.id);
+        const latest = latestClubSnapshots.get(club.row.id) ?? null;
+        const previousCount = latest?.member_count ?? undefined;
         if (previousCount !== undefined) {
           const wasFull = previousCount >= CLUB_CAPACITY;
           const isFull = club.memberCount >= CLUB_CAPACITY;
@@ -2386,6 +2536,7 @@ export async function runSync(options: RunSyncOptions = {}): Promise<SyncResult>
             extra: { trophies: club.trophies, member_count: club.memberCount },
             force: options.captureBoundarySnapshots === true,
           },
+          latest,
           () => assertOwnership(`club snapshot for ${club.row.tag}`),
         );
         if (written) {
@@ -2394,6 +2545,10 @@ export async function runSync(options: RunSyncOptions = {}): Promise<SyncResult>
       },
       lockRenewal.signal,
     );
+    const latestPlayerSnapshots =
+      options.captureBoundarySnapshots === true
+        ? new Map<string, SnapshotLatest>()
+        : await readLatestPlayerSnapshots(db, states.map((state) => state.playerId));
     await mapWithConcurrency(
       states,
       SYNC_WRITE_CONCURRENCY,
@@ -2411,6 +2566,7 @@ export async function runSync(options: RunSyncOptions = {}): Promise<SyncResult>
             extra: { trophies: state.trophies },
             force: options.captureBoundarySnapshots === true,
           },
+          latestPlayerSnapshots.get(state.playerId) ?? null,
           () => assertOwnership(`player snapshot for ${state.tag}`),
         );
         if (written) {

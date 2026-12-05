@@ -262,8 +262,16 @@ function setup(options: SetupOptions = {}): void {
     'sync_runs:select': () => ({ data: null }),
     'sync_runs:upsert': () => ({ data: [{ id: 'run-1' }] }),
     'sync_runs:update': () => ({ data: [{ id: 'run-1' }] }),
-    'players:select': () => ({ data: { id: 'player-1', tag: 'G2P9', name: 'Player One' } }),
-    'players:upsert': () => ({ data: [{ id: 'player-1' }] }),
+    'players:select': (call) => {
+      const row = { id: 'player-1', tag: 'G2P9', name: 'Player One', last_battle_at: null };
+      return call.mode === 'array' ? { data: [row] } : { data: row };
+    },
+    'players:upsert': (call) => {
+      const rows = (Array.isArray(call.payload) ? call.payload : [call.payload]) as Array<{
+        tag: string;
+      }>;
+      return { data: rows.map((row) => ({ id: 'player-1', tag: row.tag })) };
+    },
     'club_memberships:select': (call) => {
       if (call.mode === 'maybeSingle') {
         return { data: openRow };
@@ -288,8 +296,20 @@ function setup(options: SetupOptions = {}): void {
       }
       return { data: null };
     },
+    'rpc:latest_club_snapshot_hashes': (call) => {
+      const clubIds = (call.payload as { p_club_ids: string[] }).p_club_ids;
+      return {
+        data: clubIds.map((clubId) => ({
+          club_id: clubId,
+          payload_hash: 'previous-hash',
+          run_status: 'completed',
+          member_count: options.previousMemberCount ?? null,
+        })),
+      };
+    },
     'club_snapshots:upsert': () => ({ data: [] }),
     'player_snapshots:select': () => ({ data: null }),
+    'rpc:latest_player_snapshot_hashes': () => ({ data: [] }),
     'player_snapshots:upsert': () => ({ data: [] }),
     'club_capacity_events:upsert': () => ({ data: [] }),
   };
@@ -444,9 +464,14 @@ describe('runSync guild scoping', () => {
     const clubSelects = callsFor('clubs', 'select');
     expect(clubSelects[0]?.filters).toMatchObject({ guild_id: 'guild-test' });
 
-    const snapshotReads = callsFor('club_snapshots', 'select');
+    const snapshotReads = callsFor('rpc:latest_club_snapshot_hashes', 'select');
     expect(snapshotReads.length).toBeGreaterThan(0);
-    expect(snapshotReads.every((call) => call.filters['club_id'] === CLUB_ROW.id)).toBe(true);
+    expect(
+      snapshotReads.every((call) => {
+        const ids = (call.payload as { p_club_ids: string[] }).p_club_ids;
+        return ids.length === 1 && ids[0] === CLUB_ROW.id;
+      }),
+    ).toBe(true);
     const touched = [
       ...callsFor('club_snapshots', 'upsert'),
       ...callsFor('club_capacity_events', 'upsert'),
