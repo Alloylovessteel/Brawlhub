@@ -9,9 +9,11 @@ services:
     command: npm run bot:start
     env_file:
       - .env
+    # BRAWLHUB_COMMIT is baked into the image via the build arg above. Do not
+    # set it here: an empty value would shadow the baked-in ENV and hide the
+    # commit from `/help status` and the startup heartbeat.
     environment:
       NODE_ENV: production
-      BRAWLHUB_COMMIT: ${BRAWLHUB_COMMIT:-}
     restart: unless-stopped
     init: true
     stop_grace_period: 30s
