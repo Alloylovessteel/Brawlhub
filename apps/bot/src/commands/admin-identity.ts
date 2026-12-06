@@ -1,4 +1,5 @@
 import { createLogger } from '@brawlhub/logging';
+import { normalizeBrawlTag } from '@brawlhub/shared';
 import { mdBold, mdCode, mdList } from '../discord/embed-format';
 import { EMBED_COLORS } from '../discord/embed-style';
 import {
@@ -350,7 +351,7 @@ export async function handleFind(interaction: ChatInputCommandInteraction): Prom
     const subcommand = interaction.options.getSubcommand();
     const needle = subcommand === 'user'
       ? interaction.options.getUser('user', true).id
-      : (interaction.options.getString('tag', true).replace(/^#/, '').toUpperCase());
+      : normalizeBrawlTag(interaction.options.getString('tag', true));
     const matches = links.filter((link) =>
       subcommand === 'user' ? link.discordUserId === needle : link.tag === needle,
     );
@@ -373,7 +374,7 @@ export async function handleUnverifyOne(interaction: ChatInputCommandInteraction
     );
     const subcommand = interaction.options.getSubcommand();
     const user = subcommand === 'user' ? interaction.options.getUser('user', true) : null;
-    const tag = interaction.options.getString('tag', true).replace(/^#/, '').toUpperCase();
+    const tag = normalizeBrawlTag(interaction.options.getString('tag', true));
     const links = await listGuildVerifiedLinks(interaction.guildId ?? '');
     const match = links.find((link) =>
       link.tag === tag && (user === null || link.discordUserId === user.id),

@@ -1,5 +1,6 @@
 /** Pure ranking, deduplication and snapshot calculations for global leaderboards. */
 
+import { normalizeBrawlTag } from '@brawlhub/shared';
 import type { ClubSnapshot } from '../clubs/types';
 import type { PlayerIdentity, PlayerMembershipRecord } from '../players/types';
 import type { ClubChoice, ProgressionPeriod } from './types';
@@ -30,7 +31,7 @@ function parseTimestamp(value: string | null): number | null {
 }
 
 function normaliseTag(value: string): string {
-  return value.trim().replace(/^#+/, '').toUpperCase();
+  return normalizeBrawlTag(value);
 }
 
 export function isProgressionPeriod(value: string): value is ProgressionPeriod {

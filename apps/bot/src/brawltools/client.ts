@@ -1,6 +1,6 @@
 import { createLogger } from '@brawlhub/logging';
+import { normalizeBrawlTag } from '@brawlhub/shared';
 import sharp from 'sharp';
-import { cleanTag } from '../discord/format.js';
 
 /**
  * Optional BrawlTools enrichment client.
@@ -378,7 +378,7 @@ export function createBrawlToolsClient(options: BrawlToolsClientOptions = {}): B
   const fetchFn: typeof fetch = options.fetchFn ?? globalThis.fetch;
 
   function validTag(tag: string): string | null {
-    const normalized = cleanTag(tag);
+    const normalized = normalizeBrawlTag(tag);
     return TAG_PATTERN.test(normalized) ? normalized : null;
   }
 

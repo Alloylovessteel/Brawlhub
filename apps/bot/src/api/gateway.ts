@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createTrustedClient } from '@brawlhub/database';
 import { readBrawlStarsTimeoutMs } from '@brawlhub/brawl-stars';
+import { normalizeBrawlTag } from '@brawlhub/shared';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 export { getSharedBrawlStarsClient } from '@brawlhub/brawl-stars';
@@ -111,7 +112,8 @@ function canonicalize(value: unknown): unknown {
 }
 
 function normalizeTag(tag: string | null | undefined): string | null {
-  const value = tag?.trim().replace(/^#+/, '').toUpperCase() ?? '';
+  if (tag === null || tag === undefined) return null;
+  const value = normalizeBrawlTag(tag);
   return value === '' ? null : value;
 }
 

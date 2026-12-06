@@ -6,7 +6,7 @@ import {
   type Player,
 } from '@brawlhub/brawl-stars';
 import { createTrustedClient } from '@brawlhub/database';
-import { brawlTagSchema } from '@brawlhub/shared';
+import { brawlTagSchema, normalizeBrawlTag } from '@brawlhub/shared';
 import {
   asNumber,
   asString,
@@ -729,11 +729,11 @@ function readBattleExtras(
   }
   if (Array.isArray(data['players'])) participants.push(...data['players']);
 
-  const wanted = playerTag.replace(/^#+/, '').toUpperCase();
+  const wanted = normalizeBrawlTag(playerTag);
   const mine = participants.find((participant) => {
     if (participant === null || typeof participant !== 'object') return false;
     const tag = asString((participant as Record<string, unknown>)['tag']);
-    return tag !== null && tag.replace(/^#+/, '').toUpperCase() === wanted;
+    return tag !== null && normalizeBrawlTag(tag) === wanted;
   });
   const brawler =
     mine !== undefined && mine !== null && typeof mine === 'object'

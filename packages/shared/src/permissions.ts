@@ -115,13 +115,27 @@ export function hasAnyPermission(
 const BRAWL_TAG_PATTERN = /^[0289CGJLPQRUVY]{3,10}$/;
 
 /**
+ * Canonical form for a user-entered Brawl Stars tag.
+ *
+ * Real tags never contain the letter O, so a typed O is always a misread zero
+ * (the in-game font makes them look alike). Mapping it here lets people type or
+ * paste tags such as `2LRGOUVPQR` and still reach `#2LRG0UVPQR`.
+ */
+export function normalizeBrawlTag(value: string): string {
+  return value
+    .trim()
+    .replace(/^#+/, '')
+    .toUpperCase()
+    .replace(/O/g, '0');
+}
+
+/**
  * Accepts tags with or without a leading '#', trims surrounding whitespace,
  * uppercases them, and outputs the normalized tag without the '#'.
  */
 export const brawlTagSchema = z
   .string()
-  .trim()
-  .transform((value) => value.replace(/^#+/, '').toUpperCase())
+  .transform((value) => normalizeBrawlTag(value))
   .refine((value) => BRAWL_TAG_PATTERN.test(value), {
     message: 'Invalid Brawl Stars tag',
   });

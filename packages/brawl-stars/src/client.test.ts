@@ -47,6 +47,19 @@ describe('createBrawlStarsClient', () => {
     expect(seen[0]?.url).toBe(`${BASE_URL}/clubs/%23G2P9`);
   });
 
+  it('treats a typed letter O as the digit zero', async () => {
+    const seen: string[] = [];
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      seen.push(String(input));
+      return jsonResponse(playerBody);
+    });
+
+    const client = createBrawlStarsClient({ apiKey: API_KEY, baseUrl: BASE_URL, fetchFn });
+    await client.getPlayer('#2LRGOUVPQR');
+
+    expect(seen[0]).toBe(`${BASE_URL}/players/%232LRG0UVPQR`);
+  });
+
   it('spaces consecutive requests by the configured minimum interval', async () => {
     const delays: number[] = [];
     const fetchFn = vi.fn<typeof fetch>().mockImplementation(async () => jsonResponse(clubBody));

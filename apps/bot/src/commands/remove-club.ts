@@ -4,6 +4,7 @@ import {
   type AutocompleteInteraction,
   type ChatInputCommandInteraction,
 } from 'discord.js';
+import { normalizeBrawlTag } from '@brawlhub/shared';
 import {
   respondToAutocomplete,
   respondWithLookupUnavailableChoice,
@@ -74,7 +75,7 @@ export async function handleRemoveClub(interaction: ChatInputCommandInteraction)
     const raw = interaction.options.getString('club', true);
     const clubs = await getRegisteredClubs(guildId);
     const candidate = clubs.find((club) => club.id === raw)
-      ?? clubs.find((club) => club.tag.toUpperCase() === raw.replace(/^#/, '').trim().toUpperCase());
+      ?? clubs.find((club) => club.tag.toUpperCase() === normalizeBrawlTag(raw));
 
     if (candidate === undefined) {
       await interaction.editReply({

@@ -75,7 +75,8 @@ function readEnv(name: string): string | undefined {
 
 /** Local tag normalization keeps this package standalone (no @brawlhub/shared dependency). */
 function normalizeTag(tag: string): string {
-  const normalized = tag.trim().replace(/^#+/, '').toUpperCase();
+  // Tags never contain the letter O; treat it as a typed zero.
+  const normalized = tag.trim().replace(/^#+/, '').toUpperCase().replace(/O/g, '0');
   if (!TAG_PATTERN.test(normalized)) {
     throw new BrawlStarsApiError('Invalid Brawl Stars tag', 0);
   }

@@ -5,7 +5,7 @@ import {
 } from '@brawlhub/brawl-stars';
 import { createTrustedClient } from '@brawlhub/database';
 import { readOfficialCachePolicy } from '../api/gateway.js';
-import { brawlTagSchema } from '@brawlhub/shared';
+import { brawlTagSchema, normalizeBrawlTag } from '@brawlhub/shared';
 import {
   calculateAverage,
   calculateAverageMatches,
@@ -321,7 +321,7 @@ function chunkValues<T>(values: readonly T[], size: number): T[][] {
 }
 
 function normalizePlayerTag(tag: string): string {
-  return tag.trim().replace(/^#+/, '').toUpperCase();
+  return normalizeBrawlTag(tag);
 }
 
 /** Read roster players in batches for the club-overview view. */

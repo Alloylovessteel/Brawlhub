@@ -101,6 +101,11 @@ describe('brawlTagSchema', () => {
     expect(brawlTagSchema.parse('2C0Y')).toBe('2C0Y');
   });
 
+  it('treats a typed letter O as the digit zero', () => {
+    expect(brawlTagSchema.parse('#2LRGOUVPQR')).toBe('2LRG0UVPQR');
+    expect(brawlTagSchema.parse('2lrgoUVPQR')).toBe('2LRG0UVPQR');
+  });
+
   it('rejects invalid tags', () => {
     expect(brawlTagSchema.safeParse('#123').success).toBe(false);
     expect(brawlTagSchema.safeParse('#').success).toBe(false);

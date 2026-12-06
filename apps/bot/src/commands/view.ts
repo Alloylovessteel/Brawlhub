@@ -1,4 +1,5 @@
 import { createLogger } from '@brawlhub/logging';
+import { normalizeBrawlTag } from '@brawlhub/shared';
 import {
   MessageFlags,
   SlashCommandBuilder,
@@ -90,7 +91,7 @@ async function resolveClubChoice(
     const club = clubs.find((candidate) => candidate.id === value);
     return club === undefined ? null : { id: club.id, name: club.name, tag: club.tag };
   }
-  const normalized = value.replace(/^#/, '').trim().toUpperCase();
+  const normalized = normalizeBrawlTag(value);
   const club = clubs.find((candidate) => candidate.tag.toUpperCase() === normalized);
   return club === undefined ? null : { id: club.id, name: club.name, tag: club.tag };
 }
