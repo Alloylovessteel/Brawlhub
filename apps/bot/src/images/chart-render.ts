@@ -1,4 +1,5 @@
 import sharp from 'sharp';
+import { SVG_FONT_FAMILY } from './fonts.js';
 
 /**
  * Sharp/SVG chart renderer. It receives an already-built data model; it never
@@ -189,7 +190,7 @@ export async function renderChart(model: ChartModel): Promise<RenderedChart> {
          ${useLineChart(model) ? lineMarkup(series, max) : barMarkup(series, max)}
          ${labelMarkup(series)}`;
 
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}" font-family="Arial, Helvetica, sans-serif">
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}" font-family="${SVG_FONT_FAMILY}">
   <defs>
     <linearGradient id="bar" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#2fbcff"/>

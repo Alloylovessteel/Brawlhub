@@ -1,4 +1,5 @@
 import sharp from 'sharp';
+import { SVG_FONT_FAMILY } from './fonts.js';
 import type {
   PlayerCardAssets,
   PlayerCardMode,
@@ -72,7 +73,7 @@ function initials(name: string): string {
 }
 
 function svgDocument(width: number, height: number, body: string): string {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="Arial, Helvetica, sans-serif">
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="${SVG_FONT_FAMILY}">
     <rect width="${width}" height="${height}" fill="${COLORS.background}"/>
     ${body}
   </svg>`;

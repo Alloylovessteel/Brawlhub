@@ -1,5 +1,6 @@
 import sharp from 'sharp';
 import { cleanTag } from '../discord/format';
+import { SVG_FONT_FAMILY } from '../images/fonts.js';
 import type { ReportData } from './service';
 import { CLUB_CAPACITY, type ReportClubSummary } from './types';
 
@@ -91,7 +92,7 @@ export async function buildReportImage(data: ReportData, guildLabel: string): Pr
     <defs><linearGradient id="bg" x2="100%" y2="100%"><stop stop-color="#11102b"/><stop offset="1" stop-color="#39226f"/></linearGradient>
     <clipPath id="club-column"><rect x="56" width="328" height="${height}"/></clipPath></defs>
     <rect width="${WIDTH}" height="${height}" fill="url(#bg)"/>
-    <g font-family="sans-serif" fill="#f7f6ff">
+    <g font-family="${SVG_FONT_FAMILY}" fill="#f7f6ff">
       <text x="40" y="44" font-size="15" font-weight="700" letter-spacing="2" fill="#cdc3f8">BRAWLHUB • STORED ACTIVITY</text>
       <text x="40" y="88" font-size="34" font-weight="700">${xmlText(reportImageTitle(data.period))}</text>
       <text x="40" y="118" font-size="18" fill="#cdc3f8">${xmlText(guildLabel, 80) || 'Unknown guild'}</text>

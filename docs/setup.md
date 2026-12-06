@@ -209,6 +209,22 @@ Both services share the `brawlhub:local` image tag. If the web service is ever
 used again, build both with the same `BRAWLHUB_COMMIT` (or rebuild the bot last)
 so the heartbeat stays accurate.
 
+### Image rendering fonts
+
+The bot image installs DejaVu (Latin), Noto Core (non-CJK scripts and symbols),
+Noto CJK (Chinese/Japanese/Korean), Symbola (older vector emoji) and a vendored
+monochrome Noto Emoji font (`apps/bot/assets/fonts/`, SIL OFL 1.1) for newer
+emoji. This makes player and club names render as real glyphs instead of
+missing-glyph boxes, and adds roughly 140 MB to the image. The build fails if a
+representative codepoint loses coverage.
+
+Do not add `fonts-noto-color-emoji`: librsvg converts SVG text to paths and
+drops bitmap/COLR color glyphs, so those characters would disappear from the
+rendered PNGs.
+
+After deploying, post `/clubs clublogs preview` for a club with non-Latin names
+and confirm the PNG text is legible.
+
 Quality checks:
 
 ```sh
