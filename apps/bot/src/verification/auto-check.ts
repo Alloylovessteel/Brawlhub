@@ -11,7 +11,7 @@ import { checkVerification } from './service.js';
 import type { CheckVerificationResult } from './types.js';
 
 const logger = createLogger('bot/verification');
-const DEFAULT_INTERVAL_SECONDS = 60;
+const DEFAULT_INTERVAL_SECONDS = 300;
 const MIN_INTERVAL_SECONDS = 15;
 const MAX_INTERVAL_SECONDS = 3600;
 // 300 pending challenges must complete inside the 30-minute icon TTL. At one

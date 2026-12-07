@@ -40,7 +40,7 @@ const logger = createLogger('bot');
 const REDACTED = '[REDACTED]';
 const INITIAL_DELAY_MS = 20_000;
 const DEFAULT_EVENT_INTERVAL_MINUTES = 5;
-const DIGEST_POLL_MS = 60_000;
+const DIGEST_POLL_MS = 5 * 60_000;
 /** Bounded fan-out for independent per-log Discord posts and image renders. */
 const POST_CONCURRENCY = 4;
 

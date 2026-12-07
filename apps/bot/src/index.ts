@@ -80,12 +80,12 @@ function readSyncIntervalMinutes(): number {
   return Math.min(1440, Math.max(1, Math.floor(parsed)));
 }
 
-/** Read the auto-role reconciliation cadence in minutes, defaulting to 15. */
+/** Read the auto-role reconciliation cadence in minutes, defaulting to 60. */
 function readAutoRoleIntervalMinutes(): number {
   const raw = process.env.AUTO_ROLE_INTERVAL_MINUTES;
   const parsed = raw === undefined ? Number.NaN : Number(raw);
   if (!Number.isFinite(parsed)) {
-    return 15;
+    return 60;
   }
   return Math.min(1440, Math.max(1, Math.floor(parsed)));
 }

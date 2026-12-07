@@ -6,7 +6,7 @@ import { REPORT_TYPES, type ReportType } from './period';
 import { readMissingReportDeliveries, runScheduledReports } from './service';
 
 const logger = createLogger('bot');
-const TICK_MS = 60_000;
+const TICK_MS = 5 * 60_000;
 const IMMEDIATE_DELAY_MS = 30_000;
 const REDACTED = '[REDACTED]';
 

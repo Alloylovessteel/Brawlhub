@@ -24,9 +24,9 @@ import {
 const logger = createLogger('bot');
 const MAX_SESSION_MS = 3 * 60 * 60_000;
 const IDLE_SESSION_MS = 60 * 60_000;
-const DEFAULT_POLL_INTERVAL_MS = 60_000;
+const DEFAULT_POLL_INTERVAL_MS = 120_000;
 const MIN_POLL_INTERVAL_MS = 15_000;
-const MAX_POLL_INTERVAL_MS = 5 * 60_000;
+const MAX_POLL_INTERVAL_MS = 10 * 60_000;
 const PLAYER_CHUNK_SIZE = 100;
 const MAX_ERROR_LENGTH = 1000;
 const MAX_ID_LENGTH = 64;
