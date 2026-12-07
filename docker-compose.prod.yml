@@ -1,8 +1,0 @@
-services:
-  bot:
-    env_file:
-      - .env
-
-  web:
-    env_file:
-      - .env
