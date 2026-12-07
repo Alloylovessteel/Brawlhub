@@ -12,7 +12,7 @@ import {
 } from '@brawlhub/brawl-stars';
 import { createTrustedClient } from '@brawlhub/database';
 import { createLogger } from '@brawlhub/logging';
-import { brawlTagSchema } from '@brawlhub/shared';
+import { brawlTagSchema, normalizeBrawlTag } from '@brawlhub/shared';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 const log = createLogger('sync');
@@ -151,7 +151,56 @@ interface PlayerBattleRow {
   battle_type: string | null;
   result: string | null;
   trophy_change: number | null;
+  brawler_name: string | null;
+  star_player_name: string | null;
   raw: Record<string, unknown>;
+}
+
+function asString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() !== '' ? value : null;
+}
+
+/**
+ * Extract the small display fields battle history needs (the player's brawler
+ * and the star player name) so the full raw payload does not need to be stored.
+ */
+function battleDisplayFields(
+  item: BattleLogItem,
+  playerTag: string,
+): { brawlerName: string | null; starPlayerName: string | null } {
+  const battle = (item as unknown as Record<string, unknown>)['battle'];
+  if (battle === null || typeof battle !== 'object') {
+    return { brawlerName: null, starPlayerName: null };
+  }
+  const data = battle as Record<string, unknown>;
+  const starPlayer = data['starPlayer'];
+  const starPlayerName =
+    starPlayer !== null && typeof starPlayer === 'object'
+      ? asString((starPlayer as Record<string, unknown>)['name'])
+      : null;
+
+  const participants: unknown[] = [];
+  if (Array.isArray(data['teams'])) {
+    for (const team of data['teams']) if (Array.isArray(team)) participants.push(...team);
+  }
+  if (Array.isArray(data['players'])) participants.push(...data['players']);
+
+  const wanted = normalizeBrawlTag(playerTag);
+  const mine = participants.find((participant) => {
+    if (participant === null || typeof participant !== 'object') return false;
+    const tag = asString((participant as Record<string, unknown>)['tag']);
+    return tag !== null && normalizeBrawlTag(tag) === wanted;
+  });
+  const brawler =
+    mine !== undefined && mine !== null && typeof mine === 'object'
+      ? (mine as Record<string, unknown>)['brawler']
+      : null;
+  const brawlerName =
+    brawler !== null && typeof brawler === 'object'
+      ? asString((brawler as Record<string, unknown>)['name'])
+      : null;
+
+  return { brawlerName, starPlayerName };
 }
 
 /**
@@ -172,6 +221,9 @@ export async function collectBattleLogs(
 ): Promise<number> {
   const byPlayer = new Map<string, string>();
   for (const state of states) byPlayer.set(state.playerId, state.tag);
+  // Raw payloads dominate battle storage. Normalized display fields cover the
+  // player-facing history, so only keep raw JSON when explicitly requested.
+  const storeBattleRaw = readBooleanEnv('STORE_BATTLE_RAW', false);
 
   const emit = (row: PlayerBattleRow): void => {
     options.onCollected?.({
@@ -215,6 +267,7 @@ export async function collectBattleLogs(
         .map((item): PlayerBattleRow | null => {
           const battleTime = parseBattleTime(item.battleTime);
           if (battleTime === null) return null;
+          const display = battleDisplayFields(item, tag);
           return {
             player_id: playerId,
             sync_run_id: syncRunId,
@@ -228,7 +281,9 @@ export async function collectBattleLogs(
               typeof item.battle?.trophyChange === 'number' && Number.isFinite(item.battle.trophyChange)
                 ? item.battle.trophyChange
                 : null,
-            raw: item as unknown as Record<string, unknown>,
+            brawler_name: display.brawlerName,
+            star_player_name: display.starPlayerName,
+            raw: storeBattleRaw ? (item as unknown as Record<string, unknown>) : {},
           };
         })
         .filter((row): row is PlayerBattleRow => row !== null);

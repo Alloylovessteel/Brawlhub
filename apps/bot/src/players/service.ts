@@ -96,7 +96,8 @@ const PLAYER_COLUMNS = [
 ].join(', ');
 
 const PLAYER_BATTLE_COLUMNS =
-  'id, sync_run_id, battle_time, mode, map, battle_type, result, trophy_change, raw';
+  'id, sync_run_id, battle_time, mode, map, battle_type, result, trophy_change, ' +
+  'brawler_name, star_player_name, raw';
 
 // Summary pagination needs every in-period row but never the large raw payload;
 // only the small slice that is actually displayed fetches raw battle JSON.
@@ -746,7 +747,12 @@ function mapBattleRow(item: Record<string, unknown> | null, playerTag: string): 
   const battleTime = asString(item?.['battle_time']);
   if (battleTime === null) return null;
   const trophyChange = asNumber(item?.['trophy_change']);
-  const extras = readBattleExtras(item?.['raw'], playerTag);
+  const storedBrawler = asString(item?.['brawler_name']);
+  const storedStarPlayer = asString(item?.['star_player_name']);
+  const extras =
+    storedBrawler !== null || storedStarPlayer !== null
+      ? { brawlerName: storedBrawler, starPlayerName: storedStarPlayer }
+      : readBattleExtras(item?.['raw'], playerTag);
   return {
     id: asString(item?.['id']) ?? '',
     syncRunId: asString(item?.['sync_run_id']),

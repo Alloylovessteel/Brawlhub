@@ -1501,6 +1501,33 @@ describe('runSync', () => {
     });
   });
 
+  it('stores display fields without the full raw payload by default', async () => {
+    const battle = {
+      battleTime: '20260101T001000.000Z',
+      event: { mode: 'gemGrab', map: 'Battlefield' },
+      battle: {
+        type: 'ranked',
+        result: 'victory',
+        trophyChange: 9,
+        starPlayer: { tag: '#RIVAL', name: 'Rival' },
+        teams: [[{ tag: '#G2P9', name: 'Player One', brawler: { name: 'Shelly' } }]],
+      },
+    } as unknown as BattleLogItem;
+    setupBattleSync({ lastBattleAt: null, battles: [battle] });
+
+    const result = await runSync({ now: T0, guildId: 'guild-test' });
+
+    expect(result.status).toBe('completed');
+    const payload = callsFor('player_battles', 'upsert')[0]?.payload as Array<{
+      raw: unknown;
+      brawler_name: string | null;
+      star_player_name: string | null;
+    }>;
+    expect(payload[0]?.raw).toEqual({});
+    expect(payload[0]?.brawler_name).toBe('Shelly');
+    expect(payload[0]?.star_player_name).toBe('Rival');
+  });
+
   it('re-upserts current battles without counting them as new', async () => {
     setupBattleSync({
       lastBattleAt: '2026-01-01T00:10:00.000Z',
