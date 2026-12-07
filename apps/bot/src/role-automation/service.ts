@@ -27,7 +27,6 @@ import {
 import {
   candidateRoleNames,
   computeDesiredTierKeys,
-  countProfileBrawlers,
   DEFAULT_TIER_KEYS,
   defaultRoleName,
   isRoleKind,
@@ -52,7 +51,7 @@ const PLAYER_COLUMNS = [
   'solo_victories',
   'duo_victories',
   'ranked_rank_name',
-  'profile_extra',
+  'brawler_count',
 ].join(', ');
 
 const ROLE_PAGE_SIZE = 500;
@@ -352,7 +351,7 @@ function parsePlayerRow(value: unknown): PlayerData | null {
       soloVictories: asNumber(row['solo_victories']),
       duoVictories: asNumber(row['duo_victories']),
       rankedRankName: asString(row['ranked_rank_name']),
-      brawlerCount: countProfileBrawlers(row['profile_extra']),
+      brawlerCount: asNumber(row['brawler_count']),
     },
   };
 }

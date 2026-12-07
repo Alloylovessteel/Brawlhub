@@ -1255,6 +1255,25 @@ async function applyClubRoleChange(db: SupabaseClient, input: RoleChangeInput): 
 // Writes
 // ---------------------------------------------------------------------------
 
+function countBrawlers(player: Player): number | null {
+  const brawlers = (player as unknown as Record<string, unknown>)['brawlers'];
+  if (!Array.isArray(brawlers)) return null;
+  const seen = new Set<string>();
+  for (const brawler of brawlers) {
+    if (brawler === null || typeof brawler !== 'object' || Array.isArray(brawler)) continue;
+    const row = brawler as Record<string, unknown>;
+    const id = row['id'];
+    const name = row['name'];
+    const key = typeof id === 'number' && Number.isFinite(id)
+      ? `id:${id}`
+      : typeof name === 'string' && name.trim().length > 0
+        ? `name:${name.trim().toUpperCase()}`
+        : null;
+    if (key !== null) seen.add(key);
+  }
+  return seen.size;
+}
+
 function playerProfilePayload(player: Player): Record<string, unknown> {
   const extra: Record<string, unknown> = {
     name: player.name,
@@ -1295,8 +1314,8 @@ function playerProfilePayload(player: Player): Record<string, unknown> {
   if (typeof player.highestAllTimeRankedRankName === 'string') extra['highest_all_time_ranked_rank_name'] = player.highestAllTimeRankedRankName;
   if (typeof player.highestAllTimeRankedElo === 'number' && Number.isFinite(player.highestAllTimeRankedElo)) extra['highest_all_time_ranked_elo'] = player.highestAllTimeRankedElo;
 
-  // Store rich details (brawlers, gadgets/gears, etc.) for display/history.
-  extra['profile_extra'] = player as unknown as Record<string, unknown>;
+  const brawlerCount = countBrawlers(player);
+  if (brawlerCount !== null) extra['brawler_count'] = brawlerCount;
 
   return extra;
 }
@@ -2296,7 +2315,9 @@ export async function runSync(options: RunSyncOptions = {}): Promise<SyncResult>
     // 2. Players. A failed optional profile fetch is recorded for operator
     // notifications; roster identity still comes from the official club API.
     // Profile reads and idempotent player upserts are independent per player.
-    const collectPlayerProfiles = readBooleanEnv('SYNC_COLLECT_PLAYER_PROFILES', true);
+    // Default off to avoid rewriting large profile payloads every sync; enable
+    // when profile fields (rank/fame/brawler count) need refreshing.
+    const collectPlayerProfiles = readBooleanEnv('SYNC_COLLECT_PLAYER_PROFILES', false);
     profileRefreshEnabled = collectPlayerProfiles;
     const rosterEntries = [...roster.values()];
     const profileResults = await mapWithConcurrency(

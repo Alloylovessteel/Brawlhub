@@ -160,7 +160,7 @@ describe('loadPlayerBrawlers', () => {
     expect(result.value.brawlers[0]?.power).toBe(11);
   });
 
-  it('falls back to every stored official brawler when the live API fails', async () => {
+  it('returns stored player identity with no brawlers when the live API fails', async () => {
     const api = fakeApi(async () => {
       throw new Error('API unavailable');
     });
@@ -174,14 +174,8 @@ describe('loadPlayerBrawlers', () => {
     if (result.kind !== 'ok') return;
     expect(result.value.source).toBe('stored');
     expect(result.value.player.name).toBe('Stored Alpha');
-    expect(result.value.brawlers).toHaveLength(12);
-    expect(result.value.brawlers[0]).toMatchObject({
-      name: 'Stored 11',
-      trophies: 111,
-      gadgets: [],
-      starPowers: [],
-      gears: [],
-    });
+    expect(result.value.brawlers).toHaveLength(0);
+    expect(result.value.apiIssue).toBe('error');
   });
 
   it('does not use stored brawlers outside the invoking guild', async () => {

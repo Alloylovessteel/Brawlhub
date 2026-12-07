@@ -92,7 +92,7 @@ const PLAYER_COLUMNS = [
   'highest_all_time_ranked_rank_name',
   'highest_all_time_ranked_elo',
   'is_qualified_from_championship_challenge',
-  'profile_extra',
+  'brawler_count',
 ].join(', ');
 
 const PLAYER_BATTLE_COLUMNS =
@@ -313,7 +313,7 @@ function parseBrawlerList(value: unknown): readonly PlayerBrawlerDetail[] {
     });
 }
 
-/** Parse the full official brawler array stored in `players.profile_extra`. */
+/** @deprecated Full brawler payloads are no longer stored. Kept for compatibility. */
 export function parseStoredBrawlers(extra: unknown): readonly PlayerBrawlerDetail[] {
   return parseBrawlerList(record(extra)?.['brawlers']);
 }
@@ -553,14 +553,9 @@ async function readPlayerByTag(tag: string, db: DatabaseClient): Promise<PlayerI
   return data === null || data === undefined ? null : parsePlayerRow(data);
 }
 
-async function readPlayerProfileExtra(tag: string, db: DatabaseClient): Promise<unknown> {
-  const { data, error } = await db
-    .from('players')
-    .select('profile_extra')
-    .eq('tag', tag)
-    .maybeSingle();
-  requireOk(error, 'Read stored player details');
-  return record(data)?.['profile_extra'] ?? null;
+async function readPlayerProfileExtra(_tag: string, _db: DatabaseClient): Promise<unknown> {
+  // Full profile blobs are no longer stored (egress/storage). Brawlers are fetched live.
+  return Promise.resolve(null);
 }
 
 export interface PlayerSearchOptions {
@@ -1136,15 +1131,8 @@ export async function loadPlayerProfile(
         readMemberships(storedPlayerId(scopedStored), db, scopedStored.lastSyncedAt, staleAfterMs, now, guildClubIds),
       ]);
 
-  // The live official player payload wins. When it is unavailable, the full
-  // official brawler array stored by sync is the next authoritative source;
-  // the compact `brawlers` preview stays limited to eight entries.
-  const brawlerDetails =
-    live.profile !== null
-      ? parseBrawlerList(live.profile.brawlers)
-      : scopedStored === null
-        ? []
-        : parseStoredBrawlers(await readPlayerProfileExtra(normalized.tag, db));
+  // Live official payload only. We intentionally do not store full brawler blobs in DB.
+  const brawlerDetails = live.profile !== null ? parseBrawlerList(live.profile.brawlers) : [];
   const brawlerStats = aggregatePlayerBrawlers(brawlerDetails);
   const brawlers = sortPlayerBrawlers(brawlerDetails, 'trophies')
     .slice(0, 8)
@@ -1202,9 +1190,9 @@ export interface PlayerBrawlersInput {
 }
 
 /**
- * Load the complete brawler list for one player. The live official player
- * payload is authoritative; `players.profile_extra.brawlers` is only used when
- * the live response is unavailable or has no brawler array.
+ * Load the complete brawler list for one player. Brawlers come from the live
+ * official player payload (cached by the API gateway); we no longer persist the
+ * full brawler blob in the database to avoid egress/storage bloat.
  */
 export async function loadPlayerBrawlers(
   input: PlayerBrawlersInput,
@@ -1229,7 +1217,7 @@ export async function loadPlayerBrawlers(
   ]);
   const liveBrawlers = parseBrawlerList(live.profile?.brawlers);
 
-  if (live.profile !== null && liveBrawlers.length > 0) {
+  if (live.profile !== null) {
     return {
       kind: 'ok',
       value: {
@@ -1244,33 +1232,15 @@ export async function loadPlayerBrawlers(
   }
 
   if (scopedStored !== null) {
-    const extra = await readPlayerProfileExtra(normalized.tag, db);
-    const storedBrawlers = parseStoredBrawlers(extra);
     return {
       kind: 'ok',
       value: {
         player: scopedStored,
-        brawlers: sortPlayerBrawlers(storedBrawlers, 'trophies'),
-        catalog,
-        source: 'stored',
-        apiIssue: live.notFound
-          ? 'not-found'
-          : (live.issue ?? null),
-        fetchedAt: null,
-      },
-    };
-  }
-
-  if (live.profile !== null) {
-    return {
-      kind: 'ok',
-      value: {
-        player: identityFromLive(live.profile, null, normalized.tag),
         brawlers: [],
         catalog,
-        source: 'live',
-        apiIssue: null,
-        fetchedAt: now.toISOString(),
+        source: 'stored',
+        apiIssue: live.notFound ? 'not-found' : (live.issue ?? null),
+        fetchedAt: null,
       },
     };
   }

@@ -1155,10 +1155,10 @@ describe('runSync', () => {
     expect(callsFor('notifications', 'update')).toHaveLength(0);
   });
 
-  it('exposes a successful profile refresh without using roster freshness as a proxy', async () => {
+  it('exposes a successful profile refresh when explicitly enabled', async () => {
     setupSuccessfulSync();
     const original = process.env.SYNC_COLLECT_PLAYER_PROFILES;
-    delete process.env.SYNC_COLLECT_PLAYER_PROFILES;
+    process.env.SYNC_COLLECT_PLAYER_PROFILES = 'true';
     const getPlayer = vi.fn(async () => ({
       tag: '#G2P9',
       name: 'Player One',
