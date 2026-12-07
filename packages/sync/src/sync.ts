@@ -896,6 +896,31 @@ async function fetchClubData(
   };
 }
 
+/**
+ * Compact snapshot payload: only the fields club history reads (description,
+ * type, badge, roster). The full official club object duplicates data stored in
+ * clubs/club_memberships and inflates every snapshot row.
+ */
+function compactClubSnapshot(
+  rawClub: unknown,
+  roster: readonly ClubMember[],
+): Record<string, unknown> {
+  const raw = (rawClub !== null && typeof rawClub === 'object' && !Array.isArray(rawClub)
+    ? rawClub
+    : {}) as Record<string, unknown>;
+  return {
+    description: asString(raw['description']),
+    type: asString(raw['type']),
+    badgeId: typeof raw['badgeId'] === 'number' ? raw['badgeId'] : null,
+    members: roster.map((member) => ({
+      tag: member.tag,
+      name: member.name,
+      trophies: member.trophies,
+      role: member.role,
+    })),
+  };
+}
+
 function buildGlobalRoster(fetched: readonly FetchedClub[]): Map<string, RosterEntry> {
   const roster = new Map<string, RosterEntry>();
   for (const club of fetched) {
@@ -2607,7 +2632,7 @@ export async function runSync(options: RunSyncOptions = {}): Promise<SyncResult>
             entityId: club.row.id,
             runId: activeRunId,
             hash: club.hash,
-            raw: club.rawClub,
+            raw: compactClubSnapshot(club.rawClub, club.members),
             capturedAt: nowIso,
             extra: { trophies: club.trophies, member_count: club.memberCount },
             force: options.captureBoundarySnapshots === true,
@@ -2636,8 +2661,10 @@ export async function runSync(options: RunSyncOptions = {}): Promise<SyncResult>
             entityColumn: 'player_id',
             entityId: state.playerId,
             runId: activeRunId,
+            // Hash the full member payload for change detection, but do not store
+            // it: player snapshot readers only need trophies/captured_at.
             hash: payloadHash(state.raw),
-            raw: state.raw,
+            raw: {},
             capturedAt: nowIso,
             extra: { trophies: state.trophies },
             force: options.captureBoundarySnapshots === true,

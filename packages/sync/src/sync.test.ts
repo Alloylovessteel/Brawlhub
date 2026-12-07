@@ -697,6 +697,13 @@ describe('runSync', () => {
 
     expect(callsFor('club_snapshots', 'upsert')).toHaveLength(1);
     expect(callsFor('player_snapshots', 'upsert')).toHaveLength(1);
+    const clubPayload = callsFor('club_snapshots', 'upsert')[0]?.payload as {
+      raw: { members?: Array<{ tag: string }> };
+    };
+    expect(clubPayload.raw.members?.length).toBe(1);
+    expect((callsFor('player_snapshots', 'upsert')[0]?.payload as { raw: unknown }).raw).toEqual(
+      {},
+    );
   });
 
   it('writes fresh boundary snapshots when the API payload is unchanged', async () => {
