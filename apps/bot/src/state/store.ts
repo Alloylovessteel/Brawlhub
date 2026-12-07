@@ -968,7 +968,11 @@ export async function listVerificationChallenges(
   const data = await readPagedStateRows<unknown>(
     'List verification challenges',
     () => {
-      let query = db.from('verification_challenges').select(CHALLENGE_COLUMNS).eq('status', 'active');
+      let query = db
+        .from('verification_challenges')
+        .select(CHALLENGE_COLUMNS)
+        .eq('status', 'active')
+        .gt('expires_at', iso(Date.now()));
       if (key.guildId !== undefined) query = query.eq('guild_id', key.guildId);
       if (key.discordUserId !== undefined) query = query.eq('discord_user_id', key.discordUserId);
       return query as unknown as PagedStateQuery<unknown>;

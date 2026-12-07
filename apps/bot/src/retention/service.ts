@@ -23,6 +23,9 @@ export const BATTLE_ROW_RETENTION_DAYS = readPositiveDays('BATTLE_ROW_RETENTION_
  */
 export const SNAPSHOT_RETENTION_DAYS = readPositiveDays('SNAPSHOT_RETENTION_DAYS', 90);
 
+/** API call metrics are diagnostic only; keep one month. */
+export const API_METRICS_RETENTION_DAYS = readPositiveDays('API_METRICS_RETENTION_DAYS', 30);
+
 const DAY_MS = 86_400_000;
 
 /** Return the ISO cutoff used by the battle raw retention job. */
@@ -118,4 +121,98 @@ export async function deleteOldBattles(now: Date = new Date()): Promise<BattleRo
     throw new Error(`Battle row retention failed: ${error.message}`);
   }
   return { deleted: Array.isArray(data) ? data.length : 0, cutoff };
+}
+
+/** Return the ISO cutoff used by the API metrics deletion job. */
+export function apiMetricsCutoff(now: Date, days: number = API_METRICS_RETENTION_DAYS): string {
+  return new Date(now.getTime() - days * DAY_MS).toISOString();
+}
+
+export interface ApiCacheRetentionResult {
+  readonly deleted: number;
+}
+
+export interface ApiMetricsRetentionResult {
+  readonly deleted: number;
+  readonly cutoff: string;
+}
+
+/**
+ * Expired official API cache rows are never read again: `readOfficialCache`
+ * treats them as a miss and the next write replaces the same key. Dropping them
+ * reclaims the duplicated payloads without affecting live responses.
+ */
+export async function deleteExpiredOfficialCache(
+  now: Date = new Date(),
+): Promise<ApiCacheRetentionResult> {
+  const db = createTrustedClient();
+  const { data, error } = await db
+    .from('official_api_cache')
+    .delete()
+    .lt('expires_at', now.toISOString())
+    .select('provider');
+  if (error) {
+    throw new Error(`Official API cache retention failed: ${error.message}`);
+  }
+  return { deleted: Array.isArray(data) ? data.length : 0 };
+}
+
+/** API call metrics are diagnostic only; keep the recent window and drop the rest. */
+export async function deleteOldApiMetrics(
+  now: Date = new Date(),
+): Promise<ApiMetricsRetentionResult> {
+  const cutoff = apiMetricsCutoff(now);
+  const db = createTrustedClient();
+  const { data, error } = await db
+    .from('api_call_metrics')
+    .delete()
+    .lt('requested_at', cutoff)
+    .select('provider');
+  if (error) {
+    throw new Error(`API metrics retention failed: ${error.message}`);
+  }
+  return { deleted: Array.isArray(data) ? data.length : 0, cutoff };
+}
+
+/** Keep a day of slack so clock skew never deletes a still-usable row. */
+export const EXPIRED_STATE_GRACE_MS = DAY_MS;
+
+export interface ExpiredStateRetentionResult {
+  readonly sessions: number;
+  readonly replays: number;
+  readonly challenges: number;
+  readonly leases: number;
+  readonly cutoff: string;
+}
+
+async function deleteBefore(
+  table: string,
+  column: string,
+  cutoff: string,
+  selectColumn: string,
+): Promise<number> {
+  const db = createTrustedClient();
+  const { data, error } = await db.from(table).delete().lt(column, cutoff).select(selectColumn);
+  if (error) {
+    throw new Error(`${table} retention failed: ${error.message}`);
+  }
+  return Array.isArray(data) ? data.length : 0;
+}
+
+/**
+ * Expired interaction sessions, replays, verification challenges and runtime
+ * leases are invisible to readers but keep getting scanned. Delete them once
+ * the grace window has passed.
+ */
+export async function deleteExpiredInteractionState(
+  now: Date = new Date(),
+): Promise<ExpiredStateRetentionResult> {
+  const cutoff = new Date(now.getTime() - EXPIRED_STATE_GRACE_MS).toISOString();
+  const [sessions, replays, challenges, leases] = await Promise.all([
+    deleteBefore('guild_interaction_sessions', 'expires_at', cutoff, 'guild_id'),
+    deleteBefore('guild_interaction_replays', 'expires_at', cutoff, 'guild_id'),
+    deleteBefore('verification_challenges', 'expires_at', cutoff, 'guild_id'),
+    deleteBefore('guild_runtime_leases', 'expires_at', cutoff, 'lease_kind'),
+  ]);
+  return { sessions, replays, challenges, leases, cutoff };
 }

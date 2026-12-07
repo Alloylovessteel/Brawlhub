@@ -1,8 +1,12 @@
 import { createLogger } from '@brawlhub/logging';
 import {
+  API_METRICS_RETENTION_DAYS,
   BATTLE_RAW_RETENTION_DAYS,
   BATTLE_ROW_RETENTION_DAYS,
   SNAPSHOT_RETENTION_DAYS,
+  deleteExpiredInteractionState,
+  deleteExpiredOfficialCache,
+  deleteOldApiMetrics,
   deleteOldBattles,
   deleteOldSnapshots,
   trimOldBattleRaw,
@@ -45,6 +49,27 @@ async function runRetention(): Promise<void> {
       cutoff: snapshots.cutoff,
     });
   }
+  const cache = await deleteExpiredOfficialCache();
+  if (cache.deleted > 0) {
+    logger.info('Deleted expired official API cache rows', { deleted: cache.deleted });
+  }
+  const metrics = await deleteOldApiMetrics();
+  if (metrics.deleted > 0) {
+    logger.info('Deleted old API call metrics', {
+      deleted: metrics.deleted,
+      cutoff: metrics.cutoff,
+    });
+  }
+  const state = await deleteExpiredInteractionState();
+  if (state.sessions + state.replays + state.challenges + state.leases > 0) {
+    logger.info('Deleted expired interaction state', {
+      sessions: state.sessions,
+      replays: state.replays,
+      challenges: state.challenges,
+      leases: state.leases,
+      cutoff: state.cutoff,
+    });
+  }
 }
 
 /** Start the daily battle cleanup; returns a stop function. */
@@ -61,6 +86,7 @@ export function startBattleRawRetentionSchedule(): () => void {
     rawRetentionDays: BATTLE_RAW_RETENTION_DAYS,
     rowRetentionDays: BATTLE_ROW_RETENTION_DAYS,
     snapshotRetentionDays: SNAPSHOT_RETENTION_DAYS,
+    apiMetricsRetentionDays: API_METRICS_RETENTION_DAYS,
     initialDelayMs: INITIAL_DELAY_MS,
     intervalMs: DAY_MS,
   });
