@@ -17,6 +17,12 @@ export const BATTLE_RAW_RETENTION_DAYS = readPositiveDays('BATTLE_RAW_RETENTION_
  */
 export const BATTLE_ROW_RETENTION_DAYS = readPositiveDays('BATTLE_ROW_RETENTION_DAYS', 60);
 
+/**
+ * Club/player snapshots older than this are deleted. Snapshots back history
+ * charts and boundary comparisons; 90 days matches the club history window.
+ */
+export const SNAPSHOT_RETENTION_DAYS = readPositiveDays('SNAPSHOT_RETENTION_DAYS', 90);
+
 const DAY_MS = 86_400_000;
 
 /** Return the ISO cutoff used by the battle raw retention job. */
@@ -37,6 +43,41 @@ export interface BattleRawRetentionResult {
 export interface BattleRowRetentionResult {
   readonly deleted: number;
   readonly cutoff: string;
+}
+
+/** Return the ISO cutoff used by the snapshot deletion job. */
+export function snapshotCutoff(now: Date, days: number = SNAPSHOT_RETENTION_DAYS): string {
+  return new Date(now.getTime() - days * DAY_MS).toISOString();
+}
+
+export interface SnapshotRetentionResult {
+  readonly clubSnapshots: number;
+  readonly playerSnapshots: number;
+  readonly cutoff: string;
+}
+
+/**
+ * Delete snapshot rows outside the retention window. Snapshots are only needed
+ * for bounded history windows, so old rows are pure storage/egress cost.
+ */
+export async function deleteOldSnapshots(now: Date = new Date()): Promise<SnapshotRetentionResult> {
+  const cutoff = snapshotCutoff(now);
+  const db = createTrustedClient();
+  const [club, player] = await Promise.all([
+    db.from('club_snapshots').delete().lt('captured_at', cutoff).select('id'),
+    db.from('player_snapshots').delete().lt('captured_at', cutoff).select('id'),
+  ]);
+  if (club.error) {
+    throw new Error(`Club snapshot retention failed: ${club.error.message}`);
+  }
+  if (player.error) {
+    throw new Error(`Player snapshot retention failed: ${player.error.message}`);
+  }
+  return {
+    clubSnapshots: Array.isArray(club.data) ? club.data.length : 0,
+    playerSnapshots: Array.isArray(player.data) ? player.data.length : 0,
+    cutoff,
+  };
 }
 
 /**

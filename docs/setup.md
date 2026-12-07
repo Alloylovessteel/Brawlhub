@@ -45,6 +45,7 @@ Variables (from `.env.example`):
 | Brawl Stars | `BRAWL_STARS_MIN_INTERVAL_MS` | Minimum delay between Brawl Stars API requests in ms (default `150`). |
 | Brawl Stars | `STORE_BATTLE_RAW` | Keep the full official battle JSON in `player_battles.raw` (default `false`). Brawler and star-player names are stored in their own columns, so raw stays `{}` unless you need it for debugging. |
 | Brawl Stars | `BATTLE_ROW_RETENTION_DAYS` | Days to keep battle rows before deleting them (default `60`). Player battle history and charts expose at most 60 days; club history and leaderboards still use their own 90-day windows. |
+| Sync | `SNAPSHOT_RETENTION_DAYS` | Days to keep `club_snapshots` and `player_snapshots` before deleting them (default `90`). Snapshots only back bounded history windows. |
 | Discord | `VERIFICATION_AUTO_CHECK_INTERVAL_SECONDS` | Automatic icon-verification poll cadence in seconds (default `300`, clamped to `15`â€“`3600`). Active challenges are checked via the official API and verified without waiting for `/verify check`. |
 | Discord | `VERIFICATION_AUTO_CHECK_BATCH_SIZE` | Maximum active challenges checked per auto-verification poll (default `50`, clamped to `1`â€“`500`) to clear large rosters within the 30-minute icon TTL while rate-limiting official API calls. |
 | Sync | `SYNC_SECRET` | Server-only bearer secret for `/api/sync`; blank makes the endpoint return `503`. |

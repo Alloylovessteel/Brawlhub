@@ -2,9 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BATTLE_RAW_RETENTION_DAYS,
   BATTLE_ROW_RETENTION_DAYS,
+  SNAPSHOT_RETENTION_DAYS,
   battleRawCutoff,
   battleRowCutoff,
   deleteOldBattles,
+  deleteOldSnapshots,
+  snapshotCutoff,
   trimOldBattleRaw,
 } from './service';
 
@@ -80,6 +83,39 @@ describe('deleteOldBattles', () => {
     expect(result).toEqual({
       deleted: 2,
       cutoff: '2026-09-22T00:00:00.000Z',
+    });
+  });
+});
+
+describe('deleteOldSnapshots', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.from.mockImplementation((table: string) => ({
+      delete: () => ({
+        lt: () => ({
+          select: async () =>
+            table === 'club_snapshots'
+              ? { data: [{ id: 'club-snap-1' }], error: null }
+              : { data: [{ id: 'player-snap-1' }, { id: 'player-snap-2' }], error: null },
+        }),
+      }),
+    }));
+  });
+
+  it('defaults to a 90-day window', () => {
+    expect(SNAPSHOT_RETENTION_DAYS).toBe(90);
+    expect(snapshotCutoff(new Date('2026-11-21T00:00:00.000Z'))).toBe('2026-08-23T00:00:00.000Z');
+  });
+
+  it('deletes club and player snapshots outside the window', async () => {
+    const result = await deleteOldSnapshots(new Date('2026-11-21T00:00:00.000Z'));
+
+    expect(mocks.from).toHaveBeenCalledWith('club_snapshots');
+    expect(mocks.from).toHaveBeenCalledWith('player_snapshots');
+    expect(result).toEqual({
+      clubSnapshots: 1,
+      playerSnapshots: 2,
+      cutoff: '2026-08-23T00:00:00.000Z',
     });
   });
 });

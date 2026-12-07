@@ -2,7 +2,9 @@ import { createLogger } from '@brawlhub/logging';
 import {
   BATTLE_RAW_RETENTION_DAYS,
   BATTLE_ROW_RETENTION_DAYS,
+  SNAPSHOT_RETENTION_DAYS,
   deleteOldBattles,
+  deleteOldSnapshots,
   trimOldBattleRaw,
 } from './service';
 
@@ -35,6 +37,14 @@ async function runRetention(): Promise<void> {
       cutoff: raw.cutoff,
     });
   }
+  const snapshots = await deleteOldSnapshots();
+  if (snapshots.clubSnapshots > 0 || snapshots.playerSnapshots > 0) {
+    logger.info('Deleted expired snapshots', {
+      clubSnapshots: snapshots.clubSnapshots,
+      playerSnapshots: snapshots.playerSnapshots,
+      cutoff: snapshots.cutoff,
+    });
+  }
 }
 
 /** Start the daily battle cleanup; returns a stop function. */
@@ -50,6 +60,7 @@ export function startBattleRawRetentionSchedule(): () => void {
   logger.info('Battle retention enabled', {
     rawRetentionDays: BATTLE_RAW_RETENTION_DAYS,
     rowRetentionDays: BATTLE_ROW_RETENTION_DAYS,
+    snapshotRetentionDays: SNAPSHOT_RETENTION_DAYS,
     initialDelayMs: INITIAL_DELAY_MS,
     intervalMs: DAY_MS,
   });
