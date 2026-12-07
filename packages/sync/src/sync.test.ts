@@ -685,6 +685,38 @@ describe('runSync', () => {
     expect(callsFor('rpc:release_sync_lock', 'select')).toHaveLength(1);
   });
 
+  it('reports playersChanged only when stored roster fields differ', async () => {
+    setupSuccessfulSync();
+    fake.state.handlers['players:select'] = (call) => {
+      const row = {
+        id: 'player-1',
+        tag: 'G2P9',
+        name: 'Player One',
+        trophies: 5000,
+        last_battle_at: null,
+      };
+      return call.mode === 'array' ? { data: [row] } : { data: row };
+    };
+    const unchanged = await runSync({ now: T0, guildId: 'guild-test' });
+    expect(unchanged.playersChanged).toBe(0);
+
+    fake.state.handlers['players:select'] = (call) => {
+      const row = {
+        id: 'player-1',
+        tag: 'G2P9',
+        name: 'Player One',
+        trophies: 4000,
+        last_battle_at: null,
+      };
+      return call.mode === 'array' ? { data: [row] } : { data: row };
+    };
+    const changed = await runSync({
+      now: new Date(T0.getTime() + 16 * 60_000),
+      guildId: 'guild-test',
+    });
+    expect(changed.playersChanged).toBe(1);
+  });
+
   it('does not write a new snapshot when the API payload is unchanged', async () => {
     setupSuccessfulSync();
 

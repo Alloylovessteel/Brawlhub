@@ -285,12 +285,15 @@ async function executeSync(captureBoundarySnapshots = false): Promise<void> {
       return;
     }
     const followUps: Promise<void>[] = [];
+    let playersChanged = 0;
+    let dataChanged = false;
     for (const result of outcome.results) {
       const meta = {
         syncRunId: result.syncRunId,
         status: result.status,
         clubsProcessed: result.clubsProcessed,
         playersUpserted: result.playersUpserted,
+        playersChanged: result.playersChanged,
         snapshotsWritten: result.snapshotsWritten,
         membershipEvents: result.membershipEvents,
         notificationsSent: result.notificationsSent,
@@ -312,10 +315,17 @@ async function executeSync(captureBoundarySnapshots = false): Promise<void> {
       }
 
       logger.info('Scheduled sync finished', meta);
+      playersChanged += result.playersChanged;
+      if (result.snapshotsWritten > 0 || result.membershipEvents > 0) {
+        dataChanged = true;
+      }
       followUps.push(postOperatorSyncResult(result));
       if (result.guildId !== undefined && result.guildId !== '') {
-        followUps.push(refreshOverviewAfterScheduledSync(result.guildId));
-        followUps.push(refreshDailyClubLogAfterScheduledSync(result.guildId));
+        // Only refresh derived views when this run actually wrote new data.
+        if (result.snapshotsWritten > 0) {
+          followUps.push(refreshOverviewAfterScheduledSync(result.guildId));
+          followUps.push(refreshDailyClubLogAfterScheduledSync(result.guildId));
+        }
         if (result.membershipEvents > 0) {
           followUps.push(refreshNicknamesAfterMembershipChanges(result.guildId));
         }
@@ -324,8 +334,12 @@ async function executeSync(captureBoundarySnapshots = false): Promise<void> {
 
     await Promise.allSettled(followUps);
     if (outcome.results.some((result) => result.status === 'completed')) {
-      await refreshConfiguredClubRolesSafely();
-      await refreshAutoRolesSafely();
+      if (dataChanged) {
+        await refreshConfiguredClubRolesSafely();
+      }
+      if (playersChanged > 0) {
+        await refreshAutoRolesSafely();
+      }
     }
   } catch (error: unknown) {
     logger.error('Scheduled sync failed', { error: safeError(error, token) });

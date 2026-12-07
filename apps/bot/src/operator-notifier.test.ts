@@ -83,6 +83,7 @@ function result(overrides: Partial<SyncResult> = {}): SyncResult {
     status: 'completed',
     clubsProcessed: 3,
     playersUpserted: 601,
+    playersChanged: 12,
     snapshotsWritten: 604,
     membershipEvents: 2,
     notificationsSent: 0,

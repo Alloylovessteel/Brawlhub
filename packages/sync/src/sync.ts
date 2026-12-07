@@ -428,6 +428,8 @@ export interface SyncResult {
   status: 'completed' | 'skipped' | 'failed';
   clubsProcessed: number;
   playersUpserted: number;
+  /** Players whose name/trophies changed this run (or whose profile was refreshed). */
+  playersChanged: number;
   snapshotsWritten: number;
   membershipEvents: number;
   notificationsSent: number;
@@ -537,6 +539,7 @@ interface RosterState extends RosterEntry {
 interface Counters {
   clubsProcessed: number;
   playersUpserted: number;
+  playersChanged: number;
   snapshotsWritten: number;
   membershipEvents: number;
   roleChanges: number;
@@ -778,6 +781,7 @@ function emptyCounters(): Counters {
   return {
     clubsProcessed: 0,
     playersUpserted: 0,
+    playersChanged: 0,
     snapshotsWritten: 0,
     membershipEvents: 0,
     roleChanges: 0,
@@ -1419,6 +1423,8 @@ async function fetchPlayerProfile(
 interface PlayerIdentityRow {
   id: string;
   tag: string;
+  name: string | null;
+  trophies: number | null;
   last_battle_at: string | null;
 }
 
@@ -1429,7 +1435,10 @@ async function readPlayersByTags(
 ): Promise<Map<string, PlayerIdentityRow>> {
   const byTag = new Map<string, PlayerIdentityRow>();
   for (const chunk of chunkArray(tags, PLAYER_WRITE_BATCH_SIZE)) {
-    const result = await db.from('players').select('id, tag, last_battle_at').in('tag', chunk);
+    const result = await db
+      .from('players')
+      .select('id, tag, name, trophies, last_battle_at')
+      .in('tag', chunk);
     requireOk(result.error, 'Read players by tag');
     for (const row of (Array.isArray(result.data) ? result.data : []) as PlayerIdentityRow[]) {
       if (typeof row.id === 'string' && typeof row.tag === 'string') {
@@ -2200,6 +2209,7 @@ async function runSyncWithoutGuild(options: RunSyncOptions): Promise<SyncResult>
           : 'completed',
     clubsProcessed: sum((result) => result.clubsProcessed),
     playersUpserted: sum((result) => result.playersUpserted),
+    playersChanged: sum((result) => result.playersChanged),
     snapshotsWritten: sum((result) => result.snapshotsWritten),
     membershipEvents: sum((result) => result.membershipEvents),
     notificationsSent: sum((result) => result.notificationsSent),
@@ -2442,6 +2452,14 @@ export async function runSync(options: RunSyncOptions = {}): Promise<SyncResult>
       return { ...entry, playerId };
     });
     counters.playersUpserted = rosterEntries.length;
+    counters.playersChanged = rosterEntries.reduce((total, entry, index) => {
+      const existing = existingPlayers.get(entry.tag);
+      if (existing === undefined) return total + 1;
+      if (profileResults[index]?.profile !== undefined) return total + 1;
+      return existing.name === entry.name && existing.trophies === entry.trophies
+        ? total
+        : total + 1;
+    }, 0);
     await assertOwnership('membership writes');
     memberCounts = {
       membersExpected: roster.size,

@@ -9,6 +9,7 @@ function result(status: SyncResult['status'] = 'completed'): SyncResult {
     status,
     clubsProcessed: 1,
     playersUpserted: 2,
+    playersChanged: 1,
     snapshotsWritten: 3,
     membershipEvents: 4,
     notificationsSent: 0,
