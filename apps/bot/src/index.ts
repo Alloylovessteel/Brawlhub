@@ -275,6 +275,7 @@ async function refreshNicknamesAfterMembershipChanges(guildId: string): Promise<
 
 /** Run scheduled sync for all guilds, skipping if a previous batch is running. */
 async function executeSync(captureBoundarySnapshots = false): Promise<void> {
+  const startedMs = Date.now();
   try {
     const outcome = await runManagedSync({
       notifierForGuild: (guildId) => createDiscordNotifier({ guildId }),
@@ -294,9 +295,13 @@ async function executeSync(captureBoundarySnapshots = false): Promise<void> {
         clubsProcessed: result.clubsProcessed,
         playersUpserted: result.playersUpserted,
         playersChanged: result.playersChanged,
+        playersUnchanged: Math.max(0, result.playersUpserted - result.playersChanged),
         snapshotsWritten: result.snapshotsWritten,
+        snapshotsSkipped: result.snapshotsSkipped,
         membershipEvents: result.membershipEvents,
+        battlesCollected: result.battlesCollected,
         notificationsSent: result.notificationsSent,
+        durationMs: Date.now() - startedMs,
         ...(result.error === undefined ? {} : { error: result.error }),
       };
 

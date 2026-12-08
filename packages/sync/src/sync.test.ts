@@ -726,6 +726,7 @@ describe('runSync', () => {
     const second = await runSync({ now: new Date(T0.getTime() + 16 * 60_000), guildId: 'guild-test' });
     expect(second.status).toBe('completed');
     expect(second.snapshotsWritten).toBe(0);
+    expect(second.snapshotsSkipped).toBe(2);
 
     expect(callsFor('club_snapshots', 'upsert')).toHaveLength(1);
     expect(callsFor('player_snapshots', 'upsert')).toHaveLength(1);

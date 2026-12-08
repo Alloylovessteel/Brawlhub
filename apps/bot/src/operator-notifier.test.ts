@@ -85,6 +85,7 @@ function result(overrides: Partial<SyncResult> = {}): SyncResult {
     playersUpserted: 601,
     playersChanged: 12,
     snapshotsWritten: 604,
+    snapshotsSkipped: 0,
     membershipEvents: 2,
     notificationsSent: 0,
     battlesCollected: 0,

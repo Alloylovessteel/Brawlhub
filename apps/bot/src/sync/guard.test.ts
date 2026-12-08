@@ -11,6 +11,7 @@ function result(status: SyncResult['status'] = 'completed'): SyncResult {
     playersUpserted: 2,
     playersChanged: 1,
     snapshotsWritten: 3,
+    snapshotsSkipped: 0,
     membershipEvents: 4,
     notificationsSent: 0,
     battlesCollected: 0,

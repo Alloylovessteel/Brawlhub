@@ -431,6 +431,8 @@ export interface SyncResult {
   /** Players whose name/trophies changed this run (or whose profile was refreshed). */
   playersChanged: number;
   snapshotsWritten: number;
+  /** Snapshot candidates skipped because the payload hash was unchanged. */
+  snapshotsSkipped: number;
   membershipEvents: number;
   notificationsSent: number;
   battlesCollected: number;
@@ -541,6 +543,8 @@ interface Counters {
   playersUpserted: number;
   playersChanged: number;
   snapshotsWritten: number;
+  /** Snapshot candidates skipped because the payload hash was unchanged. */
+  snapshotsSkipped: number;
   membershipEvents: number;
   roleChanges: number;
   capacityEvents: number;
@@ -783,6 +787,7 @@ function emptyCounters(): Counters {
     playersUpserted: 0,
     playersChanged: 0,
     snapshotsWritten: 0,
+    snapshotsSkipped: 0,
     membershipEvents: 0,
     roleChanges: 0,
     capacityEvents: 0,
@@ -2211,6 +2216,7 @@ async function runSyncWithoutGuild(options: RunSyncOptions): Promise<SyncResult>
     playersUpserted: sum((result) => result.playersUpserted),
     playersChanged: sum((result) => result.playersChanged),
     snapshotsWritten: sum((result) => result.snapshotsWritten),
+    snapshotsSkipped: sum((result) => result.snapshotsSkipped),
     membershipEvents: sum((result) => result.membershipEvents),
     notificationsSent: sum((result) => result.notificationsSent),
     battlesCollected: sum((result) => result.battlesCollected),
@@ -2620,6 +2626,7 @@ export async function runSync(options: RunSyncOptions = {}): Promise<SyncResult>
       options.captureBoundarySnapshots === true
         ? new Map<string, SnapshotLatest>()
         : await readLatestClubSnapshots(db, fetched.map((club) => club.row.id));
+    let clubSnapshotsWritten = 0;
     await mapWithConcurrency(
       fetched,
       SYNC_WRITE_CONCURRENCY,
@@ -2660,14 +2667,17 @@ export async function runSync(options: RunSyncOptions = {}): Promise<SyncResult>
         );
         if (written) {
           counters.snapshotsWritten += 1;
+          clubSnapshotsWritten += 1;
         }
       },
       lockRenewal.signal,
     );
+    counters.snapshotsSkipped += Math.max(0, fetched.length - clubSnapshotsWritten);
     const latestPlayerSnapshots =
       options.captureBoundarySnapshots === true
         ? new Map<string, SnapshotLatest>()
         : await readLatestPlayerSnapshots(db, states.map((state) => state.playerId));
+    let playerSnapshotsWritten = 0;
     await mapWithConcurrency(
       states,
       SYNC_WRITE_CONCURRENCY,
@@ -2692,10 +2702,12 @@ export async function runSync(options: RunSyncOptions = {}): Promise<SyncResult>
         );
         if (written) {
           counters.snapshotsWritten += 1;
+          playerSnapshotsWritten += 1;
         }
       },
       lockRenewal.signal,
     );
+    counters.snapshotsSkipped += Math.max(0, states.length - playerSnapshotsWritten);
 
     if (collectBattleLogsEnabled && states.length > 0 && runId !== undefined) {
       await assertOwnership('battle log collection');
