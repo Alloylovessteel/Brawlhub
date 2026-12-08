@@ -4,8 +4,8 @@ import {
   getRegisteredClubs,
   parseSnapshotRow,
   playerSnapshotAsClubSnapshot,
+  readCompletedRunIdsForIds,
   readCompletedRuns,
-  readCompletedRunsForIds,
   record,
   requireOk,
 } from '../clubs/service';
@@ -219,10 +219,9 @@ async function completedRunIdsForSnapshots(
   snapshots: readonly ClubSnapshot[],
   db: DatabaseClient,
 ): Promise<Set<string>> {
-  return new Set(
-    (await readCompletedRunsForIds(snapshots.map((snapshot) => snapshot.syncRunId), db)).map(
-      (run) => run.id,
-    ),
+  return readCompletedRunIdsForIds(
+    snapshots.map((snapshot) => snapshot.syncRunId),
+    db,
   );
 }
 

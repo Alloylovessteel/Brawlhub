@@ -13,7 +13,7 @@ import {
   classifyApiError,
   parseSyncRunRow,
   playerSnapshotAsClubSnapshot,
-  readCompletedRunsForIds,
+  readCompletedRunIdsForIds,
   record,
   relationRecord,
   requireOk,
@@ -771,11 +771,9 @@ async function readCompletedBattleRunIds(
   battles: readonly PlayerBattleRecord[],
   db: DatabaseClient,
 ): Promise<Set<string>> {
-  return new Set(
-    (await readCompletedRunsForIds(
-      battles.flatMap((battle) => (battle.syncRunId === null ? [] : [battle.syncRunId])),
-      db,
-    )).map((run) => run.id),
+  return readCompletedRunIdsForIds(
+    battles.flatMap((battle) => (battle.syncRunId === null ? [] : [battle.syncRunId])),
+    db,
   );
 }
 

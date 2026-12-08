@@ -779,9 +779,30 @@ export async function readCompletedRunsForIds(
   return runs.sort(compareRunsNewestFirst);
 }
 
-/** Merge recent display runs with runs discovered from older snapshot rows. */
-function mergeRuns(...groups: readonly (readonly SyncRunRecord[])[]): SyncRunRecord[] {
-  return [...new Map(groups.flat().map((run) => [run.id, run])).values()].sort(compareRunsNewestFirst);
+/**
+ * Read only the ids of completed runs. History filters usually just need to
+ * know whether a snapshot's run completed, so this avoids fetching full run
+ * rows (affected clubs, tags, timestamps) for every snapshot.
+ */
+export async function readCompletedRunIdsForIds(
+  runIds: readonly string[],
+  db: DatabaseClient,
+): Promise<Set<string>> {
+  const ids = [...new Set(runIds.filter((id) => id !== ''))];
+  const completed = new Set<string>();
+  for (let index = 0; index < ids.length; index += RUN_ID_LOOKUP_CHUNK) {
+    const { data, error } = await db
+      .from('sync_runs')
+      .select('id')
+      .eq('status', 'completed')
+      .in('id', ids.slice(index, index + RUN_ID_LOOKUP_CHUNK));
+    requireOk(error, 'Read sync history');
+    for (const row of data ?? []) {
+      const id = record(row)?.['id'];
+      if (typeof id === 'string') completed.add(id);
+    }
+  }
+  return completed;
 }
 
 /**
@@ -922,11 +943,13 @@ export async function loadClubView(
     readSnapshots(club.id, db),
     readCompletedRuns(db),
   ]);
-  const runs = mergeRuns(recentRuns, await readCompletedRunsForIds(
-    snapshots.map((snapshot) => snapshot.syncRunId),
-    db,
-  ));
-  const completedRunIds = new Set(runs.map((run) => run.id));
+  const completedRunIds = new Set([
+    ...recentRuns.map((run) => run.id),
+    ...(await readCompletedRunIdsForIds(
+      snapshots.map((snapshot) => snapshot.syncRunId),
+      db,
+    )),
+  ]);
   const latestSnapshot = latestCompletedSnapshot(snapshots, completedRunIds);
   const snapshotRosterResult = snapshotRoster(snapshots, completedRunIds);
 
@@ -988,7 +1011,7 @@ export async function loadClubView(
       badgeId,
       matchActivity,
       megaPigEstimate,
-      latestSyncAt: latestSuccessfulSyncAt(club, runs),
+      latestSyncAt: latestSuccessfulSyncAt(club, recentRuns) ?? latestSnapshot?.capturedAt ?? null,
       liveStatus,
       apiIssue: live.issue,
     },
@@ -1014,12 +1037,11 @@ export async function loadClubSummaries(
   );
   // Status is resolved only for runs that produced snapshots. A run older than
   // the recent window must still count as a valid history source.
-  const snapshotRuns = await readCompletedRunsForIds(
+  const snapshotRunIds = await readCompletedRunIdsForIds(
     withSnapshots.flatMap(({ snapshots }) => snapshots.map((snapshot) => snapshot.syncRunId)),
     db,
   );
-  const runs = mergeRuns(recentRuns, snapshotRuns);
-  const completedRunIds = new Set(runs.map((run) => run.id));
+  const completedRunIds = new Set([...recentRuns.map((run) => run.id), ...snapshotRunIds]);
 
   const base = await Promise.all(
     withSnapshots.map(async ({ club, snapshots }) => {
@@ -1065,7 +1087,7 @@ export async function loadClubSummaries(
         ? calculateAverage(roster.map((member) => member.trophies))
         : null,
       memberCount: rosterAvailable ? roster.length : club.memberCount,
-      latestSyncAt: latestSuccessfulSyncAt(club, runs),
+      latestSyncAt: latestSuccessfulSyncAt(club, recentRuns) ?? latestSnapshot?.capturedAt ?? null,
       leader: rosterAvailable ? rosterLeader(roster) : null,
       trophyRange: rosterAvailable ? calculateTrophyRange(roster) : null,
       rankedRange: rosterAvailable
@@ -1181,10 +1203,9 @@ async function readPlayerSnapshots(
       return { playerId, snapshot };
     })
     .filter((row): row is PlayerSnapshotRow => row !== null);
-  const completedRunIds = new Set(
-    (await readCompletedRunsForIds(rows.map((row) => row.snapshot.syncRunId), db)).map(
-      (run) => run.id,
-    ),
+  const completedRunIds = await readCompletedRunIdsForIds(
+    rows.map((row) => row.snapshot.syncRunId),
+    db,
   );
   return rows.filter((row) => completedRunIds.has(row.snapshot.syncRunId));
 }
@@ -1287,11 +1308,9 @@ async function readSyncedClubView(
     readSnapshots(club.id, db, asOfIso),
     readCompletedRuns(db),
   ]);
-  const runs = mergeRuns(recentRuns, await readCompletedRunsForIds(
-    snapshots.map((snapshot) => snapshot.syncRunId),
-    db,
-  ));
-  const completedRunIds = new Set(runs.map((run) => run.id));
+  const completedRunIds = new Set(
+    [...recentRuns.map((run) => run.id), ...(await readCompletedRunIdsForIds(snapshots.map((snapshot) => snapshot.syncRunId), db))],
+  );
   const latestSnapshot = latestCompletedSnapshot(snapshots, completedRunIds, asOfMs);
   const snapshotRosterResult = snapshotRoster(snapshots, completedRunIds, asOfMs);
   const roster =
@@ -1304,7 +1323,7 @@ async function readSyncedClubView(
     latestSnapshot,
     roster,
     rosterSource: snapshotRosterResult !== null ? 'snapshot' : (roster.length > 0 ? 'memberships' : 'none'),
-    latestSyncAt: latestSuccessfulSyncAt(club, runs),
+    latestSyncAt: latestSuccessfulSyncAt(club, recentRuns) ?? latestSnapshot?.capturedAt ?? null,
   };
 }
 
