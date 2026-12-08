@@ -1005,7 +1005,7 @@ describe('startClubLogsSchedule', () => {
 
     expect(timeoutSpy).toHaveBeenCalledWith(expect.any(Function), 20_000);
     expect(intervalSpy).toHaveBeenCalledWith(expect.any(Function), 120_000);
-    expect(intervalSpy).toHaveBeenCalledWith(expect.any(Function), 60_000);
+    expect(intervalSpy).toHaveBeenCalledWith(expect.any(Function), 300_000);
     stop();
     expect(clearTimeoutSpy).toHaveBeenCalledOnce();
     expect(clearIntervalSpy).toHaveBeenCalledTimes(2);

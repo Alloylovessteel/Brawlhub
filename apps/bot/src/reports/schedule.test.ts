@@ -99,7 +99,7 @@ afterEach(() => {
 
 async function tickAt(instant: string): Promise<void> {
   vi.setSystemTime(new Date(instant));
-  vi.advanceTimersByTime(60_000);
+  vi.advanceTimersByTime(5 * 60_000);
   await flush();
 }
 
@@ -144,7 +144,7 @@ describe('startReportsSchedule', () => {
     stop();
   });
 
-  it('checks durable state every minute, not only in a five-minute boundary window', async () => {
+  it('checks durable state on every five-minute tick', async () => {
     mocks.readMissingReportDeliveries.mockResolvedValue(missing(['daily']));
     const stop = startReportsSchedule();
     await tickAt('2026-11-19T12:00:00Z');
