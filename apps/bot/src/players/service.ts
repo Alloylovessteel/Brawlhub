@@ -802,6 +802,41 @@ function battleWindowStart(period: HistoryPeriod, now: Date): string | null {
   return days === null ? null : new Date(now.getTime() - days * DAY_MS).toISOString();
 }
 
+// PostgREST caps a single response (Supabase config max_rows defaults to 1000),
+// so every battle read must page or an active player's older rows vanish from
+// the summary and from later pages.
+const BATTLE_READ_PAGE_SIZE = 1000;
+const BATTLE_READ_MAX_PAGES = 100;
+
+/** Read every in-period battle row in stable pages, avoiding the REST row cap. */
+async function readAllBattleRows(
+  db: DatabaseClient,
+  playerId: string,
+  columns: string,
+  sinceIso: string | null,
+): Promise<Record<string, unknown>[]> {
+  const rows: Record<string, unknown>[] = [];
+  for (let page = 0; page < BATTLE_READ_MAX_PAGES; page += 1) {
+    const from = page * BATTLE_READ_PAGE_SIZE;
+    let query = db
+      .from('player_battles')
+      .select(columns)
+      .eq('player_id', playerId)
+      .order('battle_time', { ascending: false })
+      .order('id', { ascending: false })
+      .range(from, from + BATTLE_READ_PAGE_SIZE - 1);
+    if (sinceIso !== null) query = query.gte('battle_time', sinceIso);
+    const { data, error } = await query;
+    requireOk(error, 'Read battle history');
+    const batch = (data ?? [])
+      .map((row) => record(row))
+      .filter((row): row is Record<string, unknown> => row !== null);
+    rows.push(...batch);
+    if (batch.length < BATTLE_READ_PAGE_SIZE) break;
+  }
+  return rows;
+}
+
 /**
  * Read one page of battle history without pulling raw payloads for the whole
  * period. A lightweight scan supplies the summary, count and ordering, then a
@@ -823,18 +858,11 @@ async function readPlayerBattlePage(
   readonly summary: ReturnType<typeof summarizePlayerBattles>;
 }> {
   const sinceIso = battleWindowStart(period, now);
-  let query = db
-    .from('player_battles')
-    .select(PLAYER_BATTLE_SUMMARY_COLUMNS)
-    .eq('player_id', playerId)
-    .order('battle_time', { ascending: false });
-  if (sinceIso !== null) query = query.gte('battle_time', sinceIso);
-  const { data, error } = await query;
-  requireOk(error, 'Read battle history');
-
-  const lightweight = (data ?? [])
+  const lightweight = (
+    await readAllBattleRows(db, playerId, PLAYER_BATTLE_SUMMARY_COLUMNS, sinceIso)
+  )
     .map((row) => {
-      const battle = mapBattleRow(record(row), playerTag);
+      const battle = mapBattleRow(row, playerTag);
       if (battle === null || battle.id === '') return null;
       return withinPeriod(battle.battleTime, period, now) ? battle : null;
     })
@@ -884,20 +912,9 @@ async function readPlayerBattles(
   now: Date,
 ): Promise<PlayerBattleRecord[]> {
   const sinceIso = battleWindowStart(period, now);
-  let query = db
-    .from('player_battles')
-    .select(PLAYER_BATTLE_COLUMNS)
-    .eq('player_id', playerId)
-    .order('battle_time', { ascending: false });
-  // Bound the period in the query so a row cap can never discard in-period
-  // battles in favour of newer rows outside the requested window.
-  if (sinceIso !== null) query = query.gte('battle_time', sinceIso);
-  const { data, error } = await query;
-  requireOk(error, 'Read battle history');
-
-  const rows = (data ?? [])
+  const rows = (await readAllBattleRows(db, playerId, PLAYER_BATTLE_COLUMNS, sinceIso))
     .map((row) => {
-      const battle = mapBattleRow(record(row), playerTag);
+      const battle = mapBattleRow(row, playerTag);
       if (battle === null || battle.id === '') return null;
       return withinPeriod(battle.battleTime, period, now) ? battle : null;
     })

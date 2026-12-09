@@ -70,6 +70,8 @@ function clubScopedPlayerIds(tables: Tables, clubIds: readonly string[]): Set<st
 
 function createFakeDb(tables: Tables, failingTables: readonly string[] = []) {
   const calls: Call[] = [];
+  // Supabase's PostgREST max_rows default; range pagination must be used to see more.
+  const SERVER_ROW_CAP = 1000;
 
   function from(table: string) {
     const state = {
@@ -80,6 +82,7 @@ function createFakeDb(tables: Tables, failingTables: readonly string[] = []) {
       gte: null as { field: string; value: unknown } | null,
       orders: 0,
       limit: null as number | null,
+      range: null as readonly [number, number] | null,
       maybeSingle: false,
     };
 
@@ -105,7 +108,14 @@ function createFakeDb(tables: Tables, failingTables: readonly string[] = []) {
       if (state.gte !== null) {
         result = result.filter((row) => String(row[state.gte!.field] ?? '') >= String(state.gte!.value));
       }
-      if (state.limit !== null) result = result.slice(0, state.limit);
+      if (state.range !== null) {
+        result = result.slice(state.range[0], state.range[1] + 1);
+      } else if (state.limit !== null) {
+        result = result.slice(0, Math.min(state.limit, SERVER_ROW_CAP));
+      } else {
+        // Mirror PostgREST's max_rows: an unpaged request never returns more.
+        result = result.slice(0, SERVER_ROW_CAP);
+      }
       return result;
     }
 
@@ -156,6 +166,10 @@ function createFakeDb(tables: Tables, failingTables: readonly string[] = []) {
       },
       order: () => {
         state.orders += 1;
+        return builder;
+      },
+      range: (start: number, end: number) => {
+        state.range = [start, end];
         return builder;
       },
       limit: (value: number) => {
@@ -647,6 +661,31 @@ describe('player service', () => {
     expect(result.value.wins).toBe(2);
     expect(result.value.firstBattleAt).toBe('2026-11-05T12:00:00.000Z');
     expect(result.value.latestBattleAt).toBe('2026-11-17T12:00:00.000Z');
+  });
+
+  it('reads past the REST row cap so long battle windows stay complete', async () => {
+    const data = tables();
+    data.player_battles = Array.from({ length: 1500 }, (_, index) => ({
+      id: `bulk-${index}`,
+      player_id: 'p1',
+      sync_run_id: 'run-3',
+      battle_time: '2026-11-17T12:00:00.000Z',
+      mode: 'gemGrab',
+      map: 'Double Trouble',
+      battle_type: 'ranked',
+      result: 'victory',
+      trophy_change: 1,
+    }));
+
+    const result = await loadPlayerBattles(
+      { tag: '2C0Y', period: '30d', now: NOW, guildId: 'guild-1' },
+      { db: createFakeDb(data) as never },
+    );
+
+    expect(result.kind).toBe('ok');
+    if (result.kind !== 'ok') return;
+    expect(result.value.battles).toHaveLength(1500);
+    expect(result.value.wins).toBe(1500);
   });
 
   it('extracts the player brawler and star player from stored raw battle data', async () => {
