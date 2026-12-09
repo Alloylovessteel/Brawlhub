@@ -42,6 +42,7 @@ type QueryCall = {
   readonly ors: readonly string[];
   readonly orders: readonly string[];
   readonly limit: number | undefined;
+  readonly range?: readonly [number, number];
   readonly select: string;
 };
 type Handler = (call: QueryCall) => { data?: unknown; error?: unknown };
@@ -136,6 +137,7 @@ function createFakeDb(fixture: Fixture = {}): { db: Db; calls: QueryCall[] } {
     private readonly ors: string[] = [];
     private readonly orders: string[] = [];
     private limitValue: number | undefined;
+    private rangeValue: readonly [number, number] | undefined;
     private mode: 'array' | 'maybeSingle' = 'array';
 
     constructor(
@@ -178,6 +180,11 @@ function createFakeDb(fixture: Fixture = {}): { db: Db; calls: QueryCall[] } {
       return this;
     }
 
+    range(start: number, end: number): this {
+      this.rangeValue = [start, end];
+      return this;
+    }
+
     limit(value: number): this {
       this.limitValue = value;
       return this;
@@ -192,6 +199,7 @@ function createFakeDb(fixture: Fixture = {}): { db: Db; calls: QueryCall[] } {
         ors: [...this.ors],
         orders: [...this.orders],
         limit: this.limitValue,
+        ...(this.rangeValue === undefined ? {} : { range: this.rangeValue }),
         select: this.selectClause,
       };
       calls.push(call);
@@ -199,7 +207,10 @@ function createFakeDb(fixture: Fixture = {}): { db: Db; calls: QueryCall[] } {
       if (handler === undefined) throw new Error(`Unexpected query: ${this.table}`);
       const result = handler(call);
       const raw = result.data ?? null;
-      const data = this.mode === 'maybeSingle' && Array.isArray(raw) ? (raw[0] ?? null) : raw;
+      let data = this.mode === 'maybeSingle' && Array.isArray(raw) ? (raw[0] ?? null) : raw;
+      if (this.rangeValue !== undefined && Array.isArray(data)) {
+        data = data.slice(this.rangeValue[0], this.rangeValue[1] + 1);
+      }
       return Promise.resolve({ data, error: result.error ?? null });
     }
 

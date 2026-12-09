@@ -123,6 +123,11 @@ const SNAPSHOT_COLUMNS = [
   'raw',
 ].join(', ');
 
+// PostgREST max_rows caps a single response, so snapshot history reads must
+// page. 100 pages covers 100k rows, far beyond the 90-day retention window.
+const SNAPSHOT_READ_PAGE_SIZE = 1000;
+const SNAPSHOT_READ_MAX_PAGES = 100;
+
 const MEMBERSHIP_COLUMNS =
   'player_id, role, valid_from, valid_to, player:players!club_memberships_player_id_fkey(tag, name, trophies)';
 
@@ -201,6 +206,48 @@ async function readPlayerIdsByTags(
   return map;
 }
 
+// PostgREST caps a single response at max_rows (Supabase default 1000). A
+// single roster-wide battle query easily exceeds that, so aggregation reads
+// must page or counts silently under-report activity.
+const BATTLE_AGGREGATE_PAGE_SIZE = 1000;
+const BATTLE_AGGREGATE_MAX_ROWS = 10_000;
+
+async function readBattleRowsPaged(
+  db: DatabaseClient,
+  playerIds: readonly string[],
+  columns: string,
+  startIso: string,
+  endIso: string | null,
+): Promise<Record<string, unknown>[]> {
+  const ids = [...new Set(playerIds)];
+  if (ids.length === 0) return [];
+  const rows: Record<string, unknown>[] = [];
+  for (
+    let from = 0;
+    from < BATTLE_AGGREGATE_MAX_ROWS;
+    from += BATTLE_AGGREGATE_PAGE_SIZE
+  ) {
+    let query = db
+      .from('player_battles')
+      .select(columns)
+      .in('player_id', ids)
+      .gte('battle_time', startIso);
+    if (endIso !== null) query = query.lte('battle_time', endIso);
+    const { data, error } = await query
+      .order('battle_time', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, from + BATTLE_AGGREGATE_PAGE_SIZE - 1);
+    requireOk(error, 'Read player battle activity');
+    const batch = data ?? [];
+    for (const row of batch) {
+      const source = record(row);
+      if (source !== null) rows.push(source);
+    }
+    if (batch.length < BATTLE_AGGREGATE_PAGE_SIZE) break;
+  }
+  return rows;
+}
+
 async function readBattleActivityForRoster(
   roster: readonly RosterMember[],
   now: Date,
@@ -235,20 +282,19 @@ async function readBattleActivityForRoster(
   const earliest = Math.min(...boundaries);
   const earliestIso = new Date(earliest).toISOString();
 
-  const { data, error } = await db
-    .from('player_battles')
-    .select('player_id, battle_time')
-    .in('player_id', memberPlayerIds)
-    .gte('battle_time', earliestIso)
-    .limit(10000);
-  requireOk(error, 'Read player battle activity');
+  const battleRows = await readBattleRowsPaged(
+    db,
+    memberPlayerIds,
+    'id, player_id, battle_time',
+    earliestIso,
+    null,
+  );
 
   const countsByPlayer = new Map<string, { today: number; week: number; season: number }>();
   for (const id of memberPlayerIds) countsByPlayer.set(id, { today: 0, week: 0, season: 0 });
-  for (const row of data ?? []) {
-    const source = record(row);
-    const playerId = asString(source?.['player_id']);
-    const battleTime = asString(source?.['battle_time']);
+  for (const source of battleRows) {
+    const playerId = asString(source['player_id']);
+    const battleTime = asString(source['battle_time']);
     if (playerId === null || battleTime === null) continue;
     const ms = Date.parse(battleTime);
     if (Number.isNaN(ms)) continue;
@@ -268,38 +314,34 @@ async function readBattleActivityForRoster(
   const megaWindow = readMegaPigWindow();
   let megaPigEstimate: MegaPigEstimate | null = null;
   if (megaWindow !== null) {
-    const { data: megaData, error: megaError } = await db
-      .from('player_battles')
-      .select('player_id, result, trophy_change')
-      .in('player_id', memberPlayerIds)
-      .gte('battle_time', megaWindow.start)
-      .lte('battle_time', megaWindow.end)
-      .limit(10000);
-    if (megaError) {
-      megaPigEstimate = calculateMegaPigEstimate({
-        rows: [],
-        windowStart: megaWindow.start,
-        windowEnd: megaWindow.end,
-      });
-    } else {
-      const byPlayer = new Map<string, { matches: number; wins: number; trophyChange: number }>();
-      for (const row of megaData ?? []) {
-        const source = record(row);
-        const playerId = asString(source?.['player_id']);
-        if (playerId === null) continue;
-        const current = byPlayer.get(playerId) ?? { matches: 0, wins: 0, trophyChange: 0 };
-        current.matches += 1;
-        if (asString(source?.['result']) === 'victory') current.wins += 1;
-        const trophyChange = asNumber(source?.['trophy_change']);
-        if (trophyChange !== null) current.trophyChange += trophyChange;
-        byPlayer.set(playerId, current);
-      }
-      megaPigEstimate = calculateMegaPigEstimate({
-        rows: [...byPlayer.values()],
-        windowStart: megaWindow.start,
-        windowEnd: megaWindow.end,
-      });
+    let megaRows: Record<string, unknown>[] = [];
+    try {
+      megaRows = await readBattleRowsPaged(
+        db,
+        memberPlayerIds,
+        'id, player_id, result, trophy_change',
+        megaWindow.start,
+        megaWindow.end,
+      );
+    } catch {
+      megaRows = [];
     }
+    const byPlayer = new Map<string, { matches: number; wins: number; trophyChange: number }>();
+    for (const source of megaRows) {
+      const playerId = asString(source['player_id']);
+      if (playerId === null) continue;
+      const current = byPlayer.get(playerId) ?? { matches: 0, wins: 0, trophyChange: 0 };
+      current.matches += 1;
+      if (asString(source['result']) === 'victory') current.wins += 1;
+      const trophyChange = asNumber(source['trophy_change']);
+      if (trophyChange !== null) current.trophyChange += trophyChange;
+      byPlayer.set(playerId, current);
+    }
+    megaPigEstimate = calculateMegaPigEstimate({
+      rows: [...byPlayer.values()],
+      windowStart: megaWindow.start,
+      windowEnd: megaWindow.end,
+    });
   }
 
   return { matchActivity, megaPigEstimate };
@@ -372,24 +414,27 @@ async function readMegaPigTotals(
   if (unique.length === 0) return totals;
 
   for (const chunk of chunkValues(unique, 100)) {
-    const { data, error } = await db
-      .from('player_battles')
-      .select('player_id, result, trophy_change')
-      .in('player_id', chunk)
-      .gte('battle_time', window.start)
-      .lte('battle_time', window.end)
-      .limit(10_000);
-    if (error) continue;
+    let rows: Record<string, unknown>[] = [];
+    try {
+      rows = await readBattleRowsPaged(
+        db,
+        chunk,
+        'id, player_id, result, trophy_change',
+        window.start,
+        window.end,
+      );
+    } catch {
+      continue;
+    }
 
-    for (const row of data ?? []) {
-      const source = record(row);
-      const playerId = asString(source?.['player_id']);
+    for (const source of rows) {
+      const playerId = asString(source['player_id']);
       if (playerId === null) continue;
       const current = totals.get(playerId) ?? { matches: 0, wins: 0, trophyChange: 0 };
-      const trophyChange = asNumber(source?.['trophy_change']) ?? 0;
+      const trophyChange = asNumber(source['trophy_change']) ?? 0;
       totals.set(playerId, {
         matches: current.matches + 1,
-        wins: current.wins + (asString(source?.['result']) === 'victory' ? 1 : 0),
+        wins: current.wins + (asString(source['result']) === 'victory' ? 1 : 0),
         trophyChange: current.trophyChange + trophyChange,
       });
     }
@@ -830,16 +875,28 @@ async function readSnapshots(
   db: DatabaseClient,
   asOfIso?: string,
 ): Promise<ClubSnapshot[]> {
-  let query = db
-    .from('club_snapshots')
-    .select(SNAPSHOT_COLUMNS)
-    .eq('club_id', clubId);
-  if (asOfIso !== undefined) query = query.lte('captured_at', asOfIso);
-  const { data, error } = await query.order('captured_at', { ascending: false });
-  requireOk(error, 'Read club history');
-  return (data ?? [])
-    .map((row: unknown) => parseSnapshotRow(row))
-    .filter((row): row is ClubSnapshot => row !== null);
+  const snapshots: ClubSnapshot[] = [];
+  for (let page = 0; page < SNAPSHOT_READ_MAX_PAGES; page += 1) {
+    const from = page * SNAPSHOT_READ_PAGE_SIZE;
+    let query = db
+      .from('club_snapshots')
+      .select(SNAPSHOT_COLUMNS)
+      .eq('club_id', clubId);
+    if (asOfIso !== undefined) query = query.lte('captured_at', asOfIso);
+    const { data, error } = await query
+      .order('captured_at', { ascending: false })
+      .order('id', { ascending: false })
+      .range(from, from + SNAPSHOT_READ_PAGE_SIZE - 1);
+    requireOk(error, 'Read club history');
+    const raw = data ?? [];
+    snapshots.push(
+      ...raw
+        .map((row: unknown) => parseSnapshotRow(row))
+        .filter((row): row is ClubSnapshot => row !== null),
+    );
+    if (raw.length < SNAPSHOT_READ_PAGE_SIZE) break;
+  }
+  return snapshots;
 }
 
 async function readMembershipRoster(
@@ -1185,24 +1242,32 @@ async function readPlayerSnapshots(
   playerIds: readonly string[],
   db: DatabaseClient,
 ): Promise<PlayerSnapshotRow[]> {
-  if (playerIds.length === 0) return [];
+  const ids = [...new Set(playerIds)];
+  if (ids.length === 0) return [];
 
-  const { data, error } = await db
-    .from('player_snapshots')
-    .select('id, player_id, sync_run_id, captured_at, trophies')
-    .in('player_id', [...new Set(playerIds)])
-    .order('captured_at', { ascending: false });
-  requireOk(error, 'Read player history');
+  const rows: PlayerSnapshotRow[] = [];
+  for (let page = 0; page < SNAPSHOT_READ_MAX_PAGES; page += 1) {
+    const from = page * SNAPSHOT_READ_PAGE_SIZE;
+    const { data, error } = await db
+      .from('player_snapshots')
+      .select('id, player_id, sync_run_id, captured_at, trophies')
+      .in('player_id', ids)
+      .order('captured_at', { ascending: false })
+      .order('id', { ascending: false })
+      .range(from, from + SNAPSHOT_READ_PAGE_SIZE - 1);
+    requireOk(error, 'Read player history');
 
-  const rows = (data ?? [])
-    .map((row: unknown) => {
+    const raw = data ?? [];
+    for (const row of raw) {
       const source = record(row);
       const playerId = asString(source?.['player_id']);
       const snapshot = playerSnapshotAsClubSnapshot(row);
-      if (playerId === null || snapshot === null) return null;
-      return { playerId, snapshot };
-    })
-    .filter((row): row is PlayerSnapshotRow => row !== null);
+      if (playerId === null || snapshot === null) continue;
+      rows.push({ playerId, snapshot });
+    }
+    if (raw.length < SNAPSHOT_READ_PAGE_SIZE) break;
+  }
+
   const completedRunIds = await readCompletedRunIdsForIds(
     rows.map((row) => row.snapshot.syncRunId),
     db,

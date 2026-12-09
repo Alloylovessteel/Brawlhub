@@ -13,6 +13,7 @@ type QueryCall = {
   readonly filters: Record<string, unknown>;
   readonly orders: readonly string[];
   readonly limit: number | undefined;
+  readonly range?: readonly [number, number];
 };
 type Handler = (call: QueryCall) => { data?: unknown; error?: unknown };
 
@@ -26,6 +27,7 @@ function createFakeDb(handlers: Record<string, Handler>): {
     private readonly filters: Record<string, unknown> = {};
     private readonly orders: string[] = [];
     private limitValue: number | undefined;
+    private rangeValue: readonly [number, number] | undefined;
     private mode: 'array' | 'maybeSingle' = 'array';
 
     constructor(private readonly table: string) {}
@@ -69,6 +71,11 @@ function createFakeDb(handlers: Record<string, Handler>): {
       return this;
     }
 
+    range(start: number, end: number): this {
+      this.rangeValue = [start, end];
+      return this;
+    }
+
     limit(value: number): this {
       this.limitValue = value;
       return this;
@@ -80,14 +87,18 @@ function createFakeDb(handlers: Record<string, Handler>): {
         filters: this.filters,
         orders: this.orders,
         limit: this.limitValue,
+        ...(this.rangeValue === undefined ? {} : { range: this.rangeValue }),
       };
       calls.push(call);
       const handler = handlers[`${this.table}:select`];
       if (handler === undefined) throw new Error(`Unexpected query: ${this.table}`);
       const result = handler(call);
       const raw = result.data ?? null;
-      const data =
+      let data =
         this.mode === 'maybeSingle' && Array.isArray(raw) ? (raw[0] ?? null) : raw;
+      if (this.rangeValue !== undefined && Array.isArray(data)) {
+        data = data.slice(this.rangeValue[0], this.rangeValue[1] + 1);
+      }
       return Promise.resolve({ data, error: result.error ?? null });
     }
 
@@ -285,14 +296,37 @@ describe('club data service', () => {
     expect(result.view.roster.map((member) => member.tag)).toEqual(['G2P9', 'Q8VR']);
   });
 
-  it('reads club snapshots newest-first without a row cap', async () => {
+  it('pages club snapshots newest-first instead of relying on the REST row cap', async () => {
     const { db, calls } = createFakeDb(standardHandlers());
 
     await loadClubView({ tag: CLUB.tag }, { db, api: api(), useCache: false });
 
-    const snapshotQuery = calls.find((call) => call.table === 'club_snapshots');
-    expect(snapshotQuery?.orders).toContain('captured_at');
-    expect(snapshotQuery?.limit).toBeUndefined();
+    const snapshotQueries = calls.filter((call) => call.table === 'club_snapshots');
+    expect(snapshotQueries[0]?.orders).toEqual(['captured_at', 'id']);
+    expect(snapshotQueries[0]?.range).toEqual([0, 999]);
+  });
+
+  it('reads every page when one club has more snapshots than the REST cap', async () => {
+    const rows = Array.from({ length: 1500 }, (_, index) => ({
+      ...SNAPSHOT,
+      id: `snapshot-${index}`,
+      captured_at: new Date(Date.parse(SNAPSHOT.captured_at) - index * 60_000).toISOString(),
+    }));
+    const { db, calls } = createFakeDb({
+      ...standardHandlers(),
+      'club_snapshots:select': () => ({ data: rows }),
+    });
+
+    const result = await loadClubView({ tag: CLUB.tag }, { db, api: api(), useCache: false });
+
+    expect(result.kind).toBe('ok');
+    const ranges = calls
+      .filter((call) => call.table === 'club_snapshots')
+      .map((call) => call.range);
+    expect(ranges).toEqual([
+      [0, 999],
+      [1000, 1999],
+    ]);
   });
 
   it('bounds snapshots, roster and ending trophies by asOf for completed windows', async () => {
@@ -611,6 +645,48 @@ describe('club data service', () => {
       memberCount: 1,
       latestSyncAt: RUN.finished_at,
     });
+  });
+
+  it('pages roster battle aggregation past the REST row cap', async () => {
+    vi.stubEnv('BRAWL_MEGA_PIG_START_ISO', '2026-11-01T00:00:00.000Z');
+    vi.stubEnv('BRAWL_MEGA_PIG_END_ISO', '2026-11-30T00:00:00.000Z');
+    try {
+      const battleTime = new Date().toISOString();
+      const battles = Array.from({ length: 1500 }, (_, index) => ({
+        id: `battle-${index}`,
+        player_id: 'player-1',
+        battle_time: battleTime,
+        result: 'victory',
+        trophy_change: 1,
+      }));
+      const { db } = createFakeDb({
+        'clubs:select': () => ({ data: [CLUB] }),
+        'sync_runs:select': () => ({ data: [RUN] }),
+        'club_snapshots:select': () => ({ data: [SNAPSHOT] }),
+        'players:select': () => ({
+          data: [
+            {
+              id: 'player-1',
+              tag: 'G2P9',
+              ranked_rank_name: 'DIAMOND II',
+              last_battle_at: battleTime,
+            },
+          ],
+        }),
+        'player_battles:select': () => ({ data: battles }),
+      });
+
+      const [summary] = await loadClubSummaries(db);
+
+      expect(summary?.megaPigEstimate).toMatchObject({
+        matches: 1500,
+        wins: 1500,
+        trophyChange: 1500,
+        sampleSize: 1,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('adds BrawlTools overview details from stored roster and battle data', async () => {
