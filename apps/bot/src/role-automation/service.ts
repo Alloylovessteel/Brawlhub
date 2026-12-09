@@ -29,6 +29,7 @@ import {
   computeDesiredTierKeys,
   DEFAULT_TIER_KEYS,
   defaultRoleName,
+  hasKnownTierSource,
   isRoleKind,
   priorityFor,
   ROLE_KINDS,
@@ -230,6 +231,11 @@ interface DesiredAssignment {
   readonly profileId: string | null;
   readonly playerId: string | null;
   readonly roles: ReadonlyMap<string, DesiredRole>;
+  /**
+   * Configured kinds whose official source value is missing. Existing managed
+   * roles for these kinds are preserved because removal would be a guess.
+   */
+  readonly unknownKinds: ReadonlySet<RoleKind>;
 }
 
 interface ReconcileContext {
@@ -562,7 +568,9 @@ function buildDesiredAssignments(context: ReconcileContext): Map<string, Desired
       clubRoles: clubRank === undefined ? [] : [clubRank],
     };
     const roles = new Map<string, DesiredRole>();
+    const unknownKinds = new Set<RoleKind>();
     for (const [kind, configs] of configsByKind) {
+      if (!hasKnownTierSource(kind, source)) unknownKinds.add(kind);
       const keys = computeDesiredTierKeys(
         kind,
         source,
@@ -580,6 +588,7 @@ function buildDesiredAssignments(context: ReconcileContext): Map<string, Desired
       profileId: context.profiles.get(link.discordUserId) ?? null,
       playerId: link.playerId,
       roles,
+      unknownKinds,
     });
   }
   return desired;
@@ -771,6 +780,29 @@ function preservedUnverifiedRoles(input: {
     }));
 }
 
+/**
+ * Keep managed roles whose official source is currently missing. Without this,
+ * a sync that skips optional profile fields (or a migration that nulled them)
+ * would look identical to "below every threshold" and silently strip roles.
+ * Roles are only preserved while the member still holds them; unknown sources
+ * never grant a new role.
+ */
+function preservedUnknownSourceRoles(input: {
+  readonly member: GuildMember;
+  readonly context: ReconcileContext;
+  readonly desired: DesiredAssignment | undefined;
+}): DesiredRole[] {
+  if (input.desired === undefined || input.desired.unknownKinds.size === 0) return [];
+  const roles: DesiredRole[] = [];
+  for (const config of input.context.configs) {
+    if (!input.desired.unknownKinds.has(config.kind)) continue;
+    if (input.context.ledger.get(config.roleId) !== config.kind) continue;
+    if (!input.member.roles.cache.has(config.roleId)) continue;
+    roles.push({ kind: config.kind, tierKey: config.tierKey, roleId: config.roleId });
+  }
+  return roles;
+}
+
 async function applyForMember(input: {
   readonly guildId: string;
   readonly member: GuildMember;
@@ -782,7 +814,14 @@ async function applyForMember(input: {
 }): Promise<void> {
   const roles = new Map(input.desired?.roles ?? []);
   let effectiveDesired: DesiredAssignment | undefined = input.desired;
-  for (const role of preservedUnverifiedRoles(input)) {
+  for (const role of [
+    ...preservedUnverifiedRoles(input),
+    ...preservedUnknownSourceRoles({
+      member: input.member,
+      context: input.context,
+      desired: input.desired,
+    }),
+  ]) {
     if (roles.has(role.roleId)) continue;
     roles.set(role.roleId, role);
     effectiveDesired = {
@@ -790,6 +829,7 @@ async function applyForMember(input: {
       profileId: input.desired?.profileId ?? null,
       playerId: input.desired?.playerId ?? null,
       roles,
+      unknownKinds: input.desired?.unknownKinds ?? new Set<RoleKind>(),
     };
   }
   const changes = planLedgerRoleChanges({

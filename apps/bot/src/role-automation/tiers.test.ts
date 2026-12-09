@@ -5,6 +5,7 @@ import {
   countProfileBrawlers,
   DEFAULT_TIER_KEYS,
   defaultRoleName,
+  hasKnownTierSource,
   parseClubRankKey,
   parseRankedTierKey,
   ROLE_KINDS,
@@ -123,6 +124,26 @@ describe('official-derived non-numeric tiers', () => {
     expect(computeDesiredTierKeys('unverified', { verified: false })).toEqual(['unverified']);
     expect(computeDesiredTierKeys('unverified', { verified: true })).toEqual([]);
     expect(computeDesiredTierKeys('unverified', {}, [])).toEqual([]);
+  });
+});
+
+describe('source availability', () => {
+  it('treats missing optional profile fields as unknown, not as zero', () => {
+    expect(hasKnownTierSource('trophy', { trophies: 0 })).toBe(true);
+    expect(hasKnownTierSource('trophy', {})).toBe(false);
+    expect(hasKnownTierSource('trophy', { trophies: null })).toBe(false);
+    expect(hasKnownTierSource('brawler', { brawlerCount: null })).toBe(false);
+    expect(hasKnownTierSource('brawler', { brawlerCount: 12 })).toBe(true);
+    expect(hasKnownTierSource('level', { level: null })).toBe(false);
+    expect(hasKnownTierSource('fame', { fame: 0 })).toBe(true);
+    expect(hasKnownTierSource('ranked', { rankedRankName: '  ' })).toBe(false);
+    expect(hasKnownTierSource('ranked', { rankedRankName: 'GOLD II' })).toBe(true);
+  });
+
+  it('always knows verification and club rank', () => {
+    expect(hasKnownTierSource('verify', {})).toBe(true);
+    expect(hasKnownTierSource('unverified', {})).toBe(true);
+    expect(hasKnownTierSource('club', {})).toBe(true);
   });
 });
 

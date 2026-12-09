@@ -28,6 +28,7 @@ export {
   computeDesiredTierKeys,
   countProfileBrawlers,
   DEFAULT_TIER_KEYS,
+  hasKnownTierSource,
   isRoleKind,
   ROLE_KINDS,
   ROLE_KIND_LABELS,

@@ -18,17 +18,16 @@ import {
 
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
+  rpc: vi.fn(),
   update: vi.fn(),
   delete: vi.fn(),
   updateLt: vi.fn(),
   neq: vi.fn(),
-  selectUpdated: vi.fn(),
   deleteLt: vi.fn(),
-  selectDeleted: vi.fn(),
 }));
 
 vi.mock('@brawlhub/database', () => ({
-  createTrustedClient: () => ({ from: mocks.from }),
+  createTrustedClient: () => ({ from: mocks.from, rpc: mocks.rpc }),
 }));
 
 describe('battle retention windows', () => {
@@ -51,18 +50,16 @@ describe('trimOldBattleRaw', () => {
     mocks.from.mockReturnValue({ update: mocks.update });
     mocks.update.mockReturnValue({ lt: mocks.updateLt });
     mocks.updateLt.mockReturnValue({ neq: mocks.neq });
-    mocks.neq.mockReturnValue({ select: mocks.selectUpdated });
-    mocks.selectUpdated.mockResolvedValue({ data: [{ id: 'battle-1' }], error: null });
+    mocks.neq.mockResolvedValue({ data: null, error: null, count: 1 });
   });
 
   it('compares the jsonb raw column with a valid JSON literal string', async () => {
     const result = await trimOldBattleRaw(new Date('2026-11-21T00:00:00.000Z'));
 
     expect(mocks.from).toHaveBeenCalledWith('player_battles');
-    expect(mocks.update).toHaveBeenCalledWith({ raw: {} });
+    expect(mocks.update).toHaveBeenCalledWith({ raw: {} }, { count: 'exact' });
     expect(mocks.updateLt).toHaveBeenCalledWith('battle_time', '2026-11-18T00:00:00.000Z');
     expect(mocks.neq).toHaveBeenCalledWith('raw', '{}');
-    expect(mocks.selectUpdated).toHaveBeenCalledWith('id');
     expect(result).toEqual({
       trimmed: 1,
       cutoff: '2026-11-18T00:00:00.000Z',
@@ -75,16 +72,15 @@ describe('deleteOldBattles', () => {
     vi.clearAllMocks();
     mocks.from.mockReturnValue({ delete: mocks.delete });
     mocks.delete.mockReturnValue({ lt: mocks.deleteLt });
-    mocks.deleteLt.mockReturnValue({ select: mocks.selectDeleted });
-    mocks.selectDeleted.mockResolvedValue({ data: [{ id: 'battle-1' }, { id: 'battle-2' }], error: null });
+    mocks.deleteLt.mockResolvedValue({ data: null, error: null, count: 2 });
   });
 
   it('deletes rows outside the 60-day window and reports the count', async () => {
     const result = await deleteOldBattles(new Date('2026-11-21T00:00:00.000Z'));
 
     expect(mocks.from).toHaveBeenCalledWith('player_battles');
+    expect(mocks.delete).toHaveBeenCalledWith({ count: 'exact' });
     expect(mocks.deleteLt).toHaveBeenCalledWith('battle_time', '2026-09-22T00:00:00.000Z');
-    expect(mocks.selectDeleted).toHaveBeenCalledWith('id');
     expect(result).toEqual({
       deleted: 2,
       cutoff: '2026-09-22T00:00:00.000Z',
@@ -95,16 +91,10 @@ describe('deleteOldBattles', () => {
 describe('deleteOldSnapshots', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.from.mockImplementation((table: string) => ({
-      delete: () => ({
-        lt: () => ({
-          select: async () =>
-            table === 'club_snapshots'
-              ? { data: [{ id: 'club-snap-1' }], error: null }
-              : { data: [{ id: 'player-snap-1' }, { id: 'player-snap-2' }], error: null },
-        }),
-      }),
-    }));
+    mocks.rpc.mockResolvedValue({
+      data: [{ club_snapshots: 1, player_snapshots: 2 }],
+      error: null,
+    });
   });
 
   it('defaults to a 90-day window', () => {
@@ -112,16 +102,25 @@ describe('deleteOldSnapshots', () => {
     expect(snapshotCutoff(new Date('2026-11-21T00:00:00.000Z'))).toBe('2026-08-23T00:00:00.000Z');
   });
 
-  it('deletes club and player snapshots outside the window', async () => {
+  it('deletes unreferenced snapshots through the retention RPC', async () => {
     const result = await deleteOldSnapshots(new Date('2026-11-21T00:00:00.000Z'));
 
-    expect(mocks.from).toHaveBeenCalledWith('club_snapshots');
-    expect(mocks.from).toHaveBeenCalledWith('player_snapshots');
+    expect(mocks.rpc).toHaveBeenCalledWith('purge_old_snapshots', {
+      p_cutoff: '2026-08-23T00:00:00.000Z',
+    });
     expect(result).toEqual({
       clubSnapshots: 1,
       playerSnapshots: 2,
       cutoff: '2026-08-23T00:00:00.000Z',
     });
+  });
+
+  it('surfaces RPC failures instead of silently reporting zero', async () => {
+    mocks.rpc.mockResolvedValue({ data: null, error: { message: 'boom' } });
+
+    await expect(deleteOldSnapshots(new Date('2026-11-21T00:00:00.000Z'))).rejects.toThrow(
+      'Snapshot retention failed: boom',
+    );
   });
 });
 
@@ -130,17 +129,14 @@ describe('deleteExpiredOfficialCache', () => {
     vi.clearAllMocks();
     mocks.from.mockReturnValue({ delete: mocks.delete });
     mocks.delete.mockReturnValue({ lt: mocks.deleteLt });
-    mocks.deleteLt.mockReturnValue({ select: mocks.selectDeleted });
-    mocks.selectDeleted.mockResolvedValue({
-      data: [{ provider: 'brawl_stars' }, { provider: 'brawl_stars' }],
-      error: null,
-    });
+    mocks.deleteLt.mockResolvedValue({ data: null, error: null, count: 2 });
   });
 
   it('deletes cache rows whose expiry has passed', async () => {
     const result = await deleteExpiredOfficialCache(new Date('2026-11-21T00:00:00.000Z'));
 
     expect(mocks.from).toHaveBeenCalledWith('official_api_cache');
+    expect(mocks.delete).toHaveBeenCalledWith({ count: 'exact' });
     expect(mocks.deleteLt).toHaveBeenCalledWith('expires_at', '2026-11-21T00:00:00.000Z');
     expect(result).toEqual({ deleted: 2 });
   });
@@ -151,8 +147,7 @@ describe('deleteOldApiMetrics', () => {
     vi.clearAllMocks();
     mocks.from.mockReturnValue({ delete: mocks.delete });
     mocks.delete.mockReturnValue({ lt: mocks.deleteLt });
-    mocks.deleteLt.mockReturnValue({ select: mocks.selectDeleted });
-    mocks.selectDeleted.mockResolvedValue({ data: [{ provider: 'brawl_stars' }], error: null });
+    mocks.deleteLt.mockResolvedValue({ data: null, error: null, count: 1 });
   });
 
   it('defaults to a 30-day metrics window', () => {
@@ -166,6 +161,7 @@ describe('deleteOldApiMetrics', () => {
     const result = await deleteOldApiMetrics(new Date('2026-11-21T00:00:00.000Z'));
 
     expect(mocks.from).toHaveBeenCalledWith('api_call_metrics');
+    expect(mocks.delete).toHaveBeenCalledWith({ count: 'exact' });
     expect(mocks.deleteLt).toHaveBeenCalledWith('requested_at', '2026-10-22T00:00:00.000Z');
     expect(result).toEqual({ deleted: 1, cutoff: '2026-10-22T00:00:00.000Z' });
   });
@@ -176,9 +172,7 @@ describe('deleteExpiredInteractionState', () => {
     vi.clearAllMocks();
     mocks.from.mockImplementation((table: string) => ({
       delete: () => ({
-        lt: () => ({
-          select: async () => ({ data: table === 'guild_interaction_sessions' ? [{}, {}] : [{}], error: null }),
-        }),
+        lt: async () => ({ data: null, error: null, count: table === 'guild_interaction_sessions' ? 2 : 1 }),
       }),
     }));
   });

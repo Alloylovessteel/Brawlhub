@@ -62,23 +62,24 @@ export interface SnapshotRetentionResult {
 /**
  * Delete snapshot rows outside the retention window. Snapshots are only needed
  * for bounded history windows, so old rows are pure storage/egress cost.
+ *
+ * The RPC keeps snapshots referenced by append-only competition evidence: a
+ * client-side delete would null `verified_snapshot_id` and then violate
+ * `competition_submissions_verification_check`, aborting the whole run.
  */
 export async function deleteOldSnapshots(now: Date = new Date()): Promise<SnapshotRetentionResult> {
   const cutoff = snapshotCutoff(now);
   const db = createTrustedClient();
-  const [club, player] = await Promise.all([
-    db.from('club_snapshots').delete().lt('captured_at', cutoff).select('id'),
-    db.from('player_snapshots').delete().lt('captured_at', cutoff).select('id'),
-  ]);
-  if (club.error) {
-    throw new Error(`Club snapshot retention failed: ${club.error.message}`);
+  const { data, error } = await db.rpc('purge_old_snapshots', { p_cutoff: cutoff });
+  if (error) {
+    throw new Error(`Snapshot retention failed: ${error.message}`);
   }
-  if (player.error) {
-    throw new Error(`Player snapshot retention failed: ${player.error.message}`);
-  }
+  const row = (Array.isArray(data) ? data[0] : null) as
+    | { club_snapshots?: unknown; player_snapshots?: unknown }
+    | null;
   return {
-    clubSnapshots: Array.isArray(club.data) ? club.data.length : 0,
-    playerSnapshots: Array.isArray(player.data) ? player.data.length : 0,
+    clubSnapshots: typeof row?.club_snapshots === 'number' ? row.club_snapshots : 0,
+    playerSnapshots: typeof row?.player_snapshots === 'number' ? row.player_snapshots : 0,
     cutoff,
   };
 }
@@ -91,18 +92,17 @@ export async function deleteOldSnapshots(now: Date = new Date()): Promise<Snapsh
 export async function trimOldBattleRaw(now: Date = new Date()): Promise<BattleRawRetentionResult> {
   const cutoff = battleRawCutoff(now);
   const db = createTrustedClient();
-  const { data, error } = await db
+  const { error, count } = await db
     .from('player_battles')
-    .update({ raw: {} })
+    .update({ raw: {} }, { count: 'exact' })
     .lt('battle_time', cutoff)
     // postgrest-js stringifies filter values into the query string; a plain
     // object would become "[object Object]" and fail as jsonb input.
-    .neq('raw', '{}')
-    .select('id');
+    .neq('raw', '{}');
   if (error) {
     throw new Error(`Battle raw retention failed: ${error.message}`);
   }
-  return { trimmed: Array.isArray(data) ? data.length : 0, cutoff };
+  return { trimmed: count ?? 0, cutoff };
 }
 
 /**
@@ -112,15 +112,14 @@ export async function trimOldBattleRaw(now: Date = new Date()): Promise<BattleRa
 export async function deleteOldBattles(now: Date = new Date()): Promise<BattleRowRetentionResult> {
   const cutoff = battleRowCutoff(now);
   const db = createTrustedClient();
-  const { data, error } = await db
+  const { error, count } = await db
     .from('player_battles')
-    .delete()
-    .lt('battle_time', cutoff)
-    .select('id');
+    .delete({ count: 'exact' })
+    .lt('battle_time', cutoff);
   if (error) {
     throw new Error(`Battle row retention failed: ${error.message}`);
   }
-  return { deleted: Array.isArray(data) ? data.length : 0, cutoff };
+  return { deleted: count ?? 0, cutoff };
 }
 
 /** Return the ISO cutoff used by the API metrics deletion job. */
@@ -146,15 +145,14 @@ export async function deleteExpiredOfficialCache(
   now: Date = new Date(),
 ): Promise<ApiCacheRetentionResult> {
   const db = createTrustedClient();
-  const { data, error } = await db
+  const { error, count } = await db
     .from('official_api_cache')
-    .delete()
-    .lt('expires_at', now.toISOString())
-    .select('provider');
+    .delete({ count: 'exact' })
+    .lt('expires_at', now.toISOString());
   if (error) {
     throw new Error(`Official API cache retention failed: ${error.message}`);
   }
-  return { deleted: Array.isArray(data) ? data.length : 0 };
+  return { deleted: count ?? 0 };
 }
 
 /** API call metrics are diagnostic only; keep the recent window and drop the rest. */
@@ -163,15 +161,14 @@ export async function deleteOldApiMetrics(
 ): Promise<ApiMetricsRetentionResult> {
   const cutoff = apiMetricsCutoff(now);
   const db = createTrustedClient();
-  const { data, error } = await db
+  const { error, count } = await db
     .from('api_call_metrics')
-    .delete()
-    .lt('requested_at', cutoff)
-    .select('provider');
+    .delete({ count: 'exact' })
+    .lt('requested_at', cutoff);
   if (error) {
     throw new Error(`API metrics retention failed: ${error.message}`);
   }
-  return { deleted: Array.isArray(data) ? data.length : 0, cutoff };
+  return { deleted: count ?? 0, cutoff };
 }
 
 /** Keep a day of slack so clock skew never deletes a still-usable row. */
@@ -189,14 +186,13 @@ async function deleteBefore(
   table: string,
   column: string,
   cutoff: string,
-  selectColumn: string,
 ): Promise<number> {
   const db = createTrustedClient();
-  const { data, error } = await db.from(table).delete().lt(column, cutoff).select(selectColumn);
+  const { error, count } = await db.from(table).delete({ count: 'exact' }).lt(column, cutoff);
   if (error) {
     throw new Error(`${table} retention failed: ${error.message}`);
   }
-  return Array.isArray(data) ? data.length : 0;
+  return count ?? 0;
 }
 
 /**
@@ -209,10 +205,10 @@ export async function deleteExpiredInteractionState(
 ): Promise<ExpiredStateRetentionResult> {
   const cutoff = new Date(now.getTime() - EXPIRED_STATE_GRACE_MS).toISOString();
   const [sessions, replays, challenges, leases] = await Promise.all([
-    deleteBefore('guild_interaction_sessions', 'expires_at', cutoff, 'guild_id'),
-    deleteBefore('guild_interaction_replays', 'expires_at', cutoff, 'guild_id'),
-    deleteBefore('verification_challenges', 'expires_at', cutoff, 'guild_id'),
-    deleteBefore('guild_runtime_leases', 'expires_at', cutoff, 'lease_kind'),
+    deleteBefore('guild_interaction_sessions', 'expires_at', cutoff),
+    deleteBefore('guild_interaction_replays', 'expires_at', cutoff),
+    deleteBefore('verification_challenges', 'expires_at', cutoff),
+    deleteBefore('guild_runtime_leases', 'expires_at', cutoff),
   ]);
   return { sessions, replays, challenges, leases, cutoff };
 }

@@ -183,7 +183,9 @@ function createFakeDb() {
     function rowsForTable(): Row[] {
       let rows = [...(tables[table] ?? [])];
       for (const [field, value] of Object.entries(state.filters)) {
-        rows = rows.filter((row) => (row[field] ?? null) === value);
+        rows = Array.isArray(value)
+          ? rows.filter((row) => value.includes(row[field] ?? null))
+          : rows.filter((row) => (row[field] ?? null) === value);
       }
       return rows;
     }
@@ -400,6 +402,79 @@ function createUnverifiedFakeDb(): ReturnType<typeof createFakeDb> {
   fake.tables.guild_role_assignments = [];
   return fake;
 }
+
+describe('unknown official role sources', () => {
+  beforeEach(() => {
+    (listGuildVerifiedLinks as any).mockResolvedValue([
+      { discordUserId: PRESENT_USER, playerId: 'player-1', isMain: true },
+    ]);
+    (listActiveVerifiedLinksForDiscordUsers as any).mockResolvedValue([]);
+  });
+
+  function trophyDb(trophies: number | null): ReturnType<typeof createFakeDb> {
+    const fake = createFakeDb();
+    fake.tables.guild_auto_role_configs = [
+      {
+        guild_id: GUILD_ID,
+        role_kind: 'trophy',
+        tier_key: '10000',
+        discord_role_id: MANAGED_ROLE,
+        enabled: true,
+        priority: 1,
+      },
+    ];
+    fake.tables.guild_managed_roles = [
+      { guild_id: GUILD_ID, discord_role_id: MANAGED_ROLE, role_kind: 'trophy' },
+    ];
+    fake.tables.guild_role_assignments = [
+      {
+        guild_id: GUILD_ID,
+        discord_user_id: PRESENT_USER,
+        discord_role_id: MANAGED_ROLE,
+        profile_id: null,
+        player_id: 'player-1',
+        source_kind: 'trophy',
+        source_id: '10000',
+        assigned_at: '2026-11-01T00:00:00.000Z',
+        revoked_at: null,
+      },
+    ];
+    fake.tables.players = [{ id: 'player-1', trophies }];
+    return fake;
+  }
+
+  function guildFor(member: GuildMember): Guild {
+    return {
+      id: GUILD_ID,
+      members: {
+        fetch: vi.fn(async (userId?: string) =>
+          userId === undefined ? new Map([[PRESENT_USER, member]]) : member,
+        ),
+      },
+      roles: { cache: new Map(), fetch: vi.fn(async () => undefined) },
+    } as unknown as Guild;
+  }
+
+  it('preserves a held managed role when the official value is missing', async () => {
+    const fake = trophyDb(null);
+    const member = unverifiedMember(PRESENT_USER, [MANAGED_ROLE]);
+
+    const result = await reconcileGuildRoles(guildFor(member), GUILD_ID, { db: fake.db as any });
+
+    expect(member.roles.remove).not.toHaveBeenCalled();
+    expect(result.rolesRemoved).toBe(0);
+  });
+
+  it('still removes the role when a known value is below every threshold', async () => {
+    const fake = trophyDb(100);
+    const member = unverifiedMember(PRESENT_USER, [MANAGED_ROLE]);
+
+    const result = await reconcileGuildRoles(guildFor(member), GUILD_ID, { db: fake.db as any });
+
+    expect(member.roles.remove).toHaveBeenCalledWith(MANAGED_ROLE, 'BrawlHub auto roles');
+    expect(result.rolesRemoved).toBe(1);
+  });
+});
 
 describe('unverified auto role removal after verification', () => {
   beforeEach(() => {

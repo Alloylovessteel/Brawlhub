@@ -75,6 +75,7 @@ const PLAYER_COLUMNS = [
   'highest_trophies',
   'exp_level',
   'exp_points',
+  'icon_id',
   'last_synced_at',
   'last_battle_at',
   'fame',
@@ -749,10 +750,18 @@ function mapBattleRow(item: Record<string, unknown> | null, playerTag: string): 
   const trophyChange = asNumber(item?.['trophy_change']);
   const storedBrawler = asString(item?.['brawler_name']);
   const storedStarPlayer = asString(item?.['star_player_name']);
+  // Fall back per field: older rows or partial writes may have only one of the
+  // display columns populated while the other still lives in the raw payload.
   const extras =
-    storedBrawler !== null || storedStarPlayer !== null
+    storedBrawler !== null && storedStarPlayer !== null
       ? { brawlerName: storedBrawler, starPlayerName: storedStarPlayer }
-      : readBattleExtras(item?.['raw'], playerTag);
+      : (() => {
+          const rawExtras = readBattleExtras(item?.['raw'], playerTag);
+          return {
+            brawlerName: storedBrawler ?? rawExtras.brawlerName,
+            starPlayerName: storedStarPlayer ?? rawExtras.starPlayerName,
+          };
+        })();
   return {
     id: asString(item?.['id']) ?? '',
     syncRunId: asString(item?.['sync_run_id']),

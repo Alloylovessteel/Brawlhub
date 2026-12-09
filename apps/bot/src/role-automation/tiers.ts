@@ -178,6 +178,40 @@ export function thresholdTierKey(
 }
 
 /**
+ * Whether the stored official data is sufficient to decide this role kind.
+ *
+ * A missing value is not the same as a below-threshold value: reconciliation
+ * must preserve existing managed roles for unknown sources instead of
+ * stripping them until the next successful profile refresh. Verification and
+ * club rank do not depend on the optional profile payload, so they are always
+ * known.
+ */
+export function hasKnownTierSource(kind: RoleKind, source: TierSource): boolean {
+  switch (kind) {
+    case 'verify':
+    case 'unverified':
+    case 'club':
+      return true;
+    case 'ranked':
+      return typeof source.rankedRankName === 'string' && source.rankedRankName.trim() !== '';
+    case 'trophy':
+      return finiteNumber(source.trophies) !== null;
+    case 'solo_win':
+      return finiteNumber(source.soloVictories) !== null;
+    case 'duo_win':
+      return finiteNumber(source.duoVictories) !== null;
+    case 'vs_win':
+      return finiteNumber(source.vsVictories) !== null;
+    case 'brawler':
+      return finiteNumber(source.brawlerCount) !== null;
+    case 'level':
+      return finiteNumber(source.level) !== null;
+    case 'fame':
+      return finiteNumber(source.fame) !== null;
+  }
+}
+
+/**
  * Compute the single tier key a player qualifies for in one role kind.
  * Missing or unrecognised official data always yields no tier; nothing is guessed.
  */
