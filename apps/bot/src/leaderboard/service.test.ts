@@ -113,6 +113,8 @@ function createFakeDb(tables: Tables, failingTables: readonly string[] = []) {
       filters: {} as Row,
       ins: {} as Record<string, unknown[]>,
       orders: 0,
+      orderBy: [] as Array<{ field: string; ascending: boolean }>,
+      gt: null as { field: string; value: string } | null,
       limit: null as number | null,
       maybeSingle: false,
     };
@@ -135,6 +137,19 @@ function createFakeDb(tables: Tables, failingTables: readonly string[] = []) {
       for (const [field, values] of Object.entries(state.ins)) {
         result = result.filter((row) => values.includes(row[field]));
       }
+      if (state.gt !== null) {
+        const { field, value } = state.gt;
+        result = result.filter((row) => String(row[field] ?? '') > value);
+      }
+      if (state.orderBy.length > 0) {
+        result.sort((left, right) => {
+          for (const { field, ascending } of state.orderBy) {
+            const order = String(left[field] ?? '').localeCompare(String(right[field] ?? ''));
+            if (order !== 0) return ascending ? order : -order;
+          }
+          return 0;
+        });
+      }
       if (state.limit !== null) result = result.slice(0, state.limit);
       return {
         data: state.maybeSingle ? (result[0] ?? null) : result,
@@ -156,8 +171,13 @@ function createFakeDb(tables: Tables, failingTables: readonly string[] = []) {
         state.ins[field] = [...values];
         return builder;
       },
-      order: () => {
+      gt: (field: string, value: string) => {
+        state.gt = { field, value };
+        return builder;
+      },
+      order: (field: string, options: { ascending?: boolean } = {}) => {
         state.orders += 1;
+        state.orderBy.push({ field, ascending: options.ascending !== false });
         return builder;
       },
       limit: (value: number) => {
@@ -481,9 +501,10 @@ describe('global leaderboard services', () => {
         RECENT,
       ),
     );
-    const manyMemberships = manyPlayers.map((row, index) =>
-      membership(`mm-${index}`, text(row['id']) ?? '', CLUB_A, RECENT, null),
-    );
+    const manyMemberships = manyPlayers.flatMap((row, index) => [
+      membership(`mm-${index}-a`, text(row['id']) ?? '', CLUB_A, OLD, RECENT),
+      membership(`mm-${index}-b`, text(row['id']) ?? '', CLUB_A, RECENT, null),
+    ]);
     const db = createFakeDb({
       ...tables(),
       clubs: [{ ...club('club-a', '2C0Y', 'Alpha'), guild_id: 'guild-a' }],

@@ -41,6 +41,9 @@ type DatabaseClient = ReturnType<typeof createTrustedClient>;
 const STALE_AFTER_MS = 15 * 60_000;
 /** Page size below PostgREST's max_rows (1000) for RPCs and ID lookups. */
 const PAGE_SIZE = 500;
+/** Membership episodes accumulate per player, so reads must be keyset-paged. */
+const MEMBERSHIP_PAGE_SIZE = PAGE_SIZE;
+const MEMBERSHIP_MAX_PAGES = 100;
 
 const PLAYER_COLUMNS = [
   'id',
@@ -164,27 +167,43 @@ async function readMemberships(
   const playerIds = [...byId.keys()];
 
   for (let index = 0; index < playerIds.length; index += PAGE_SIZE) {
-    const { data, error } = await db
-      .from('club_memberships')
-      .select(MEMBERSHIP_SELECT)
-      .in('player_id', playerIds.slice(index, index + PAGE_SIZE));
-    requireOk(error, 'Read memberships');
+    const chunk = playerIds.slice(index, index + PAGE_SIZE);
+    let afterId: string | null = null;
+    for (let page = 0; page < MEMBERSHIP_MAX_PAGES; page += 1) {
+      let query = db
+        .from('club_memberships')
+        .select(MEMBERSHIP_SELECT)
+        .in('player_id', chunk)
+        .order('id', { ascending: true })
+        .limit(MEMBERSHIP_PAGE_SIZE);
+      if (afterId !== null) query = query.gt('id', afterId);
+      const { data, error } = await query;
+      requireOk(error, 'Read memberships');
 
-    for (const value of data ?? []) {
-      const row = record(value);
-      const playerId = asString(row?.['player_id']);
-      if (row === null || playerId === null) continue;
-      const player = byId.get(playerId);
-      const membership = parseMembershipRow(
-        row,
-        STALE_AFTER_MS,
-        now,
-        player?.lastSyncedAt ?? null,
-      );
-      if (membership === null) continue;
-      const existing = grouped.get(playerId) ?? [];
-      existing.push(membership);
-      grouped.set(playerId, existing);
+      const pageRows = data ?? [];
+      for (const value of pageRows) {
+        const row = record(value);
+        const playerId = asString(row?.['player_id']);
+        if (row === null || playerId === null) continue;
+        const player = byId.get(playerId);
+        const membership = parseMembershipRow(
+          row,
+          STALE_AFTER_MS,
+          now,
+          player?.lastSyncedAt ?? null,
+        );
+        if (membership === null) continue;
+        const existing = grouped.get(playerId) ?? [];
+        existing.push(membership);
+        grouped.set(playerId, existing);
+      }
+
+      if (pageRows.length < MEMBERSHIP_PAGE_SIZE) break;
+      const lastId = asString(record(pageRows[pageRows.length - 1])?.['id']);
+      if (lastId === null || lastId === afterId) {
+        throw new Error('Read memberships: repeated keyset');
+      }
+      afterId = lastId;
     }
   }
 

@@ -520,21 +520,25 @@ export async function searchTrackedMembersByDiscord(
       if (playerIds.length === 0) {
         players = [];
       } else {
-        const { data: memberRows, error: memberError } = await db
-          .from('club_memberships')
-          .select('player_id')
-          .in('club_id', guildClubIds)
-          .in('player_id', playerIds)
-          .limit(10000);
-        requireOk(memberError, 'Read guild member players');
-        const allowed = new Set(
-          (memberRows ?? [])
-            .map((row: unknown) => {
-              const rec = record(row);
-              return typeof rec?.['player_id'] === 'string' ? (rec['player_id'] as string) : null;
-            })
-            .filter((id): id is string => id !== null),
-        );
+        // Membership rows accumulate one per join episode, so an unpaged read
+        // can pass PostgREST max_rows and silently drop valid guild members.
+        const allowed = new Set<string>();
+        for (let from = 0; from < MEMBERSHIP_MAX_PAGES * MEMBERSHIP_PAGE_SIZE; from += MEMBERSHIP_PAGE_SIZE) {
+          const { data: memberRows, error: memberError } = await db
+            .from('club_memberships')
+            .select('id, player_id')
+            .in('club_id', guildClubIds)
+            .in('player_id', playerIds)
+            .order('id', { ascending: true })
+            .range(from, from + MEMBERSHIP_PAGE_SIZE - 1);
+          requireOk(memberError, 'Read guild member players');
+          const batch = memberRows ?? [];
+          for (const row of batch) {
+            const rec = record(row);
+            if (typeof rec?.['player_id'] === 'string') allowed.add(rec['player_id'] as string);
+          }
+          if (batch.length < MEMBERSHIP_PAGE_SIZE) break;
+        }
         players = players.filter((player) => player.id !== null && allowed.has(player.id));
       }
     }
