@@ -45,6 +45,7 @@ function fakeDb(handlers: Record<string, Handler>): { db: SupabaseClient; calls:
     private payload: Record<string, unknown> | undefined;
     private options: Record<string, unknown> | undefined;
     private readonly filters: Filter[] = [];
+    private rangeValue: readonly [number, number] | undefined;
 
     constructor(private readonly table: string) {}
 
@@ -110,6 +111,15 @@ function fakeDb(handlers: Record<string, Handler>): { db: SupabaseClient; calls:
       return this;
     }
 
+    order(): this {
+      return this;
+    }
+
+    range(start: number, end: number): this {
+      this.rangeValue = [start, end];
+      return this;
+    }
+
     maybeSingle(): this {
       return this;
     }
@@ -120,10 +130,11 @@ function fakeDb(handlers: Record<string, Handler>): { db: SupabaseClient; calls:
     ): Promise<TResult1 | TResult2> {
       const call = this.recordCall();
       const handler = handlers[`${this.table}:${this.operation}`] ?? (() => ({ data: null, error: null }));
-      return Promise.resolve(handler(call.payload, call.options, call.filters)).then(
-        onfulfilled,
-        onrejected,
-      );
+      const result = handler(call.payload, call.options, call.filters);
+      if (this.rangeValue !== undefined && Array.isArray(result.data)) {
+        result.data = result.data.slice(this.rangeValue[0], this.rangeValue[1] + 1);
+      }
+      return Promise.resolve(result).then(onfulfilled, onrejected);
     }
   }
 
@@ -206,6 +217,34 @@ describe('loadInactivityData', () => {
     expect(result.inactive.map((member) => member.playerTag)).toEqual(['P2']);
     expect(result.inactive[0]?.daysInactive).toBe(10);
     expect(result.clubs[0]).toMatchObject({ tag: 'ABC', members: 5, inactive: 1 });
+  });
+
+  it('pages current memberships past the REST row cap', async () => {
+    const memberships = Array.from({ length: 1500 }, (_, index) => ({
+      id: `membership-${index}`,
+      club_id: 'club-1',
+      player_id: `player-${index}`,
+      role: 'member',
+    }));
+    const players = Array.from({ length: 1500 }, (_, index) => ({
+      id: `player-${index}`,
+      tag: `P${index}`,
+      name: `Player ${index}`,
+      last_battle_at: daysAgo(1),
+    }));
+    const { db } = fakeDb({
+      'clubs:select': () => ({
+        data: [{ id: 'club-1', tag: 'ABC', name: 'Alpha' }],
+        error: null,
+      }),
+      'club_memberships:select': () => ({ data: memberships, error: null }),
+      'players:select': () => ({ data: players, error: null }),
+    });
+
+    const result = await loadInactivityData(GUILD_ID, 7, NOW, db);
+
+    expect(result.totalMembers).toBe(1500);
+    expect(result.clubs[0]?.members).toBe(1500);
   });
 
   it('returns an empty report for a guild with no registered clubs', async () => {

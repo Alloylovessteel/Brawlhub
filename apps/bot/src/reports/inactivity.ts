@@ -14,6 +14,10 @@ const logger = createLogger('bot/inactivity');
 const DAY_MS = 86_400_000;
 const REDACTED = '[REDACTED]';
 const MAX_INACTIVE_PER_CLUB = 8;
+// PostgREST caps a single response at max_rows, so member reads must page in
+// case a large guild tracks more than a thousand current memberships.
+const MEMBERSHIP_READ_PAGE_SIZE = 1000;
+const MEMBERSHIP_READ_MAX_PAGES = 100;
 
 export const MIN_INACTIVITY_DAYS = 1;
 export const MAX_INACTIVITY_DAYS = 365;
@@ -125,23 +129,29 @@ export async function loadInactivityData(
     return { guildId, thresholdDays, generatedAt: now.toISOString(), clubs: [], inactive: [], totalMembers: 0 };
   }
 
-  const membershipResult = await db
-    .from('club_memberships')
-    .select('club_id, player_id, role')
-    .in('club_id', clubs.map((club) => club.id))
-    .is('valid_to', null);
-  if (membershipResult.error) {
-    throw new Error(`Read memberships failed: ${membershipResult.error.message}`);
-  }
-  const memberships = (membershipResult.data ?? [])
-    .map((row: unknown) => {
+  const memberships: InactivityMembershipRecord[] = [];
+  for (let page = 0; page < MEMBERSHIP_READ_MAX_PAGES; page += 1) {
+    const from = page * MEMBERSHIP_READ_PAGE_SIZE;
+    const membershipResult = await db
+      .from('club_memberships')
+      .select('id, club_id, player_id, role')
+      .in('club_id', clubs.map((club) => club.id))
+      .is('valid_to', null)
+      .order('id', { ascending: true })
+      .range(from, from + MEMBERSHIP_READ_PAGE_SIZE - 1);
+    if (membershipResult.error) {
+      throw new Error(`Read memberships failed: ${membershipResult.error.message}`);
+    }
+    const batch = membershipResult.data ?? [];
+    for (const row of batch) {
       const item = record(row);
       const clubId = asString(item?.['club_id']);
       const playerId = asString(item?.['player_id']);
-      if (clubId === null || playerId === null) return null;
-      return { clubId, playerId, role: asString(item?.['role']) };
-    })
-    .filter((member): member is InactivityMembershipRecord => member !== null);
+      if (clubId === null || playerId === null) continue;
+      memberships.push({ clubId, playerId, role: asString(item?.['role']) });
+    }
+    if (batch.length < MEMBERSHIP_READ_PAGE_SIZE) break;
+  }
 
   const playerIds = [...new Set(memberships.map((member) => member.playerId))];
   const players = new Map<string, { tag: string; name: string; lastBattleAt: string | null }>();
