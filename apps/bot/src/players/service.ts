@@ -816,6 +816,7 @@ async function readAllBattleRows(
   sinceIso: string | null,
 ): Promise<Record<string, unknown>[]> {
   const rows: Record<string, unknown>[] = [];
+  const seen = new Set<string>();
   for (let page = 0; page < BATTLE_READ_MAX_PAGES; page += 1) {
     const from = page * BATTLE_READ_PAGE_SIZE;
     let query = db
@@ -831,7 +832,15 @@ async function readAllBattleRows(
     const batch = (data ?? [])
       .map((row) => record(row))
       .filter((row): row is Record<string, unknown> => row !== null);
-    rows.push(...batch);
+    for (const row of batch) {
+      // Offset paging can repeat a row if a sync inserts battles between pages.
+      const id = row['id'];
+      if (typeof id === 'string') {
+        if (seen.has(id)) continue;
+        seen.add(id);
+      }
+      rows.push(row);
+    }
     if (batch.length < BATTLE_READ_PAGE_SIZE) break;
   }
   return rows;

@@ -130,6 +130,7 @@ export async function loadInactivityData(
   }
 
   const memberships: InactivityMembershipRecord[] = [];
+  const seenMembershipIds = new Set<string>();
   for (let page = 0; page < MEMBERSHIP_READ_MAX_PAGES; page += 1) {
     const from = page * MEMBERSHIP_READ_PAGE_SIZE;
     const membershipResult = await db
@@ -148,6 +149,11 @@ export async function loadInactivityData(
       const clubId = asString(item?.['club_id']);
       const playerId = asString(item?.['player_id']);
       if (clubId === null || playerId === null) continue;
+      const id = asString(item?.['id']);
+      if (id !== null) {
+        if (seenMembershipIds.has(id)) continue;
+        seenMembershipIds.add(id);
+      }
       memberships.push({ clubId, playerId, role: asString(item?.['role']) });
     }
     if (batch.length < MEMBERSHIP_READ_PAGE_SIZE) break;

@@ -876,6 +876,7 @@ async function readSnapshots(
   asOfIso?: string,
 ): Promise<ClubSnapshot[]> {
   const snapshots: ClubSnapshot[] = [];
+  const seen = new Set<string>();
   for (let page = 0; page < SNAPSHOT_READ_MAX_PAGES; page += 1) {
     const from = page * SNAPSHOT_READ_PAGE_SIZE;
     let query = db
@@ -889,11 +890,13 @@ async function readSnapshots(
       .range(from, from + SNAPSHOT_READ_PAGE_SIZE - 1);
     requireOk(error, 'Read club history');
     const raw = data ?? [];
-    snapshots.push(
-      ...raw
-        .map((row: unknown) => parseSnapshotRow(row))
-        .filter((row): row is ClubSnapshot => row !== null),
-    );
+    for (const row of raw) {
+      // Offset paging can repeat a row if a sync inserts snapshots between pages.
+      const snapshot = parseSnapshotRow(row);
+      if (snapshot === null || seen.has(snapshot.id)) continue;
+      seen.add(snapshot.id);
+      snapshots.push(snapshot);
+    }
     if (raw.length < SNAPSHOT_READ_PAGE_SIZE) break;
   }
   return snapshots;
@@ -1246,6 +1249,7 @@ async function readPlayerSnapshots(
   if (ids.length === 0) return [];
 
   const rows: PlayerSnapshotRow[] = [];
+  const seen = new Set<string>();
   for (let page = 0; page < SNAPSHOT_READ_MAX_PAGES; page += 1) {
     const from = page * SNAPSHOT_READ_PAGE_SIZE;
     const { data, error } = await db
@@ -1262,7 +1266,8 @@ async function readPlayerSnapshots(
       const source = record(row);
       const playerId = asString(source?.['player_id']);
       const snapshot = playerSnapshotAsClubSnapshot(row);
-      if (playerId === null || snapshot === null) continue;
+      if (playerId === null || snapshot === null || seen.has(snapshot.id)) continue;
+      seen.add(snapshot.id);
       rows.push({ playerId, snapshot });
     }
     if (raw.length < SNAPSHOT_READ_PAGE_SIZE) break;
