@@ -41,12 +41,12 @@ export default async function ClubsPage({
     clubs.rows.map(async (club) => {
       const [roster, snapshots] = await Promise.all([
         getCurrentRoster(club.id),
-        getClubSnapshots(club.id),
+        getClubSnapshots(club.id, { newestFirst: true, limit: 1 }),
       ]);
       return {
         club,
         rosterCount: roster.count,
-        lastUpdated: snapshots.rows.at(-1)?.captured_at ?? club.last_synced_at,
+        lastUpdated: snapshots.rows[0]?.captured_at ?? club.last_synced_at,
       };
     }),
   );

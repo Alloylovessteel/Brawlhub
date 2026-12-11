@@ -15,6 +15,20 @@ const ROLES: readonly Role[] = ['owner', 'admin', 'staff', 'member'];
 const STAFF_ROLES: readonly Role[] = ['owner', 'admin', 'staff'];
 const ROLE_RANK: Readonly<Record<Role, number>> = { owner: 3, admin: 2, staff: 1, member: 0 };
 
+// PostgREST caps a response at max_rows (Supabase default 1000). Staff grants
+// are unbounded, and profile/Discord rows are looked up by the referenced ids.
+const STAFF_READ_PAGE_SIZE = 1000;
+const STAFF_READ_MAX_PAGES = 1000;
+const STAFF_READ_CHUNK_SIZE = 100;
+
+function chunkValues<T>(values: readonly T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < values.length; index += size) {
+    chunks.push([...values.slice(index, index + size)]);
+  }
+  return chunks;
+}
+
 /** Canonical permission order: the widest role first, then any additions. */
 const PERMISSION_ORDER: readonly Permission[] = [
   ...new Set<Permission>([
@@ -147,60 +161,119 @@ function compareMembers(first: StaffMember, second: StaffMember): number {
 export async function listStaff(options: StaffServiceOptions = {}): Promise<StaffListView> {
   const db = options.db ?? createTrustedClient();
   const guildId = options.guildId?.trim() || null;
-  let clubQuery = db.from('clubs').select('id, tag, name, guild_id').is('archived_at', null);
-  if (guildId !== null) {
-    clubQuery = clubQuery.eq('guild_id', guildId);
+
+  // Staff grants grow with every promoted member. Reading the table, profiles
+  // and Discord users without bounds silently drops rows past PostgREST's
+  // max_rows cap, hiding staff members from the list.
+  const roleRows: Record<string, unknown>[] = [];
+  const seenRoles = new Set<string>();
+  for (let page = 0; page < STAFF_READ_MAX_PAGES; page += 1) {
+    const from = page * STAFF_READ_PAGE_SIZE;
+    const { data, error } = await db
+      .from('user_roles')
+      .select('id, user_id, scope, club_id, role, created_at')
+      .order('id', { ascending: true })
+      .range(from, from + STAFF_READ_PAGE_SIZE - 1);
+    requireOk(error, 'Read user roles');
+    const batch = data ?? [];
+    for (const value of batch) {
+      const row = record(value);
+      if (row === null) continue;
+      const id = asString(row['id']);
+      if (id !== null) {
+        if (seenRoles.has(id)) continue;
+        seenRoles.add(id);
+      }
+      roleRows.push(row);
+    }
+    if (batch.length < STAFF_READ_PAGE_SIZE) break;
   }
-  const [roleRows, profileRows, clubRows, discordRows] = await Promise.all([
-    db.from('user_roles').select('user_id, scope, club_id, role, created_at'),
-    db.from('profiles').select('id, discord_user_id'),
-    clubQuery,
-    db.from('discord_users').select('discord_user_id, username'),
-  ]);
-  requireOk(roleRows.error, 'Read user roles');
-  requireOk(profileRows.error, 'Read profiles');
-  requireOk(clubRows.error, 'Read clubs');
-  requireOk(discordRows.error, 'Read Discord users');
+
+  const staffRoles = roleRows.filter((row) => {
+    if (!isStaffRole(row['role'])) return false;
+    const scope = row['scope'];
+    return scope === 'global' || scope === 'club';
+  });
+  const profileIds = [
+    ...new Set(
+      staffRoles
+        .map((row) => asString(row['user_id']))
+        .filter((id): id is string => id !== null),
+    ),
+  ];
+  const clubIds = [
+    ...new Set(
+      staffRoles
+        .filter((row) => row['scope'] === 'club')
+        .map((row) => asString(row['club_id']))
+        .filter((id): id is string => id !== null),
+    ),
+  ];
+
+  const clubsById = new Map<string, ClubRef>();
+  const allowedClubIds = new Set<string>();
+  for (const ids of chunkValues(clubIds, STAFF_READ_CHUNK_SIZE)) {
+    let clubQuery = db
+      .from('clubs')
+      .select('id, tag, name, guild_id')
+      .in('id', ids)
+      .is('archived_at', null);
+    if (guildId !== null) clubQuery = clubQuery.eq('guild_id', guildId);
+    const { data, error } = await clubQuery;
+    requireOk(error, 'Read clubs');
+    for (const value of data ?? []) {
+      const row = record(value);
+      const clubId = asString(row?.['id']);
+      if (clubId === null) continue;
+      clubsById.set(clubId, { tag: asString(row?.['tag']), name: asString(row?.['name']) });
+      allowedClubIds.add(clubId);
+    }
+  }
 
   const discordIdsByProfile = new Map<string, string>();
-  for (const value of profileRows.data ?? []) {
-    const row = record(value);
-    const profileId = asString(row?.['id']);
-    const discordUserId = asString(row?.['discord_user_id']);
-    if (profileId !== null && discordUserId !== null) {
+  const discordUserIds: string[] = [];
+  for (const ids of chunkValues(profileIds, STAFF_READ_CHUNK_SIZE)) {
+    const { data, error } = await db
+      .from('profiles')
+      .select('id, discord_user_id')
+      .in('id', ids);
+    requireOk(error, 'Read profiles');
+    for (const value of data ?? []) {
+      const row = record(value);
+      const profileId = asString(row?.['id']);
+      const discordUserId = asString(row?.['discord_user_id']);
+      if (profileId === null || discordUserId === null) continue;
       discordIdsByProfile.set(profileId, discordUserId);
+      discordUserIds.push(discordUserId);
     }
   }
 
   const usernamesById = new Map<string, string>();
-  for (const value of discordRows.data ?? []) {
-    const row = record(value);
-    const discordUserId = asString(row?.['discord_user_id']);
-    const username = asString(row?.['username']);
-    if (discordUserId !== null && username !== null) usernamesById.set(discordUserId, username);
-  }
-
-  const clubsById = new Map<string, ClubRef>();
-  const allowedClubIds = new Set<string>();
-  for (const value of clubRows.data ?? []) {
-    const row = record(value);
-    const clubId = asString(row?.['id']);
-    if (clubId === null) continue;
-    clubsById.set(clubId, { tag: asString(row?.['tag']), name: asString(row?.['name']) });
-    allowedClubIds.add(clubId);
+  for (const ids of chunkValues([...new Set(discordUserIds)], STAFF_READ_CHUNK_SIZE)) {
+    const { data, error } = await db
+      .from('discord_users')
+      .select('discord_user_id, username')
+      .in('discord_user_id', ids);
+    requireOk(error, 'Read Discord users');
+    for (const value of data ?? []) {
+      const row = record(value);
+      const discordUserId = asString(row?.['discord_user_id']);
+      const username = asString(row?.['username']);
+      if (discordUserId !== null && username !== null) usernamesById.set(discordUserId, username);
+    }
   }
 
   const rolesByProfile = new Map<string, StaffRoleEntry[]>();
   let globalCount = 0;
   let clubCount = 0;
-  for (const value of roleRows.data ?? []) {
-    const row = record(value);
-    if (row === null || !isStaffRole(row['role'])) continue;
+  for (const row of staffRoles) {
     const scope = row['scope'];
     if (scope !== 'global' && scope !== 'club') continue;
     if (scope === 'global' && guildId !== null) continue;
     const profileId = asString(row['user_id']);
     if (profileId === null || !discordIdsByProfile.has(profileId)) continue;
+    const role = row['role'];
+    if (!isStaffRole(role)) continue;
 
     const clubId = scope === 'club' ? asString(row['club_id']) : null;
     if (scope === 'club' && clubId === null) continue;
@@ -208,7 +281,7 @@ export async function listStaff(options: StaffServiceOptions = {}): Promise<Staf
     const club = clubId === null ? null : clubsById.get(clubId) ?? null;
     const entry: StaffRoleEntry = {
       scope,
-      role: row['role'],
+      role,
       clubId,
       clubTag: club?.tag ?? null,
       clubName: club?.name ?? null,

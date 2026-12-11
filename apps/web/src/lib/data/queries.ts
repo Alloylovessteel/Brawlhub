@@ -634,23 +634,49 @@ export async function getPlayerEvents(
 
 export async function getClubSnapshots(
   clubId: string,
-  input: { days?: number; limit?: number } = {},
+  input: { days?: number; limit?: number; newestFirst?: boolean } = {},
 ): Promise<QueryResult<ClubSnapshotRow>> {
   const validClubId = parseUuid(clubId);
   if (validClubId === null) return emptyResult('Invalid club id');
   const supabase = await createServerSupabaseClient();
-  let query = supabase
-    .from('club_snapshots')
-    .select('id, club_id, sync_run_id, captured_at, trophies, member_count, payload_hash')
-    .eq('club_id', validClubId)
-    .order('captured_at', { ascending: true });
-  if (input.days !== undefined) {
-    const since = new Date(Date.now() - input.days * 24 * 60 * 60 * 1000).toISOString();
-    query = query.gte('captured_at', since);
+  const newestFirst = input.newestFirst === true;
+  const since = input.days === undefined
+    ? null
+    : new Date(Date.now() - input.days * 24 * 60 * 60 * 1000).toISOString();
+  const maxRows = input.limit === undefined ? undefined : Math.max(1, Math.floor(input.limit));
+
+  // Ninety days of hourly snapshots is well past the REST row cap, so an
+  // ascending read without paging would silently drop the newest history.
+  const rows: ClubSnapshotRow[] = [];
+  const seen = new Set<string>();
+  for (let page = 0; page < WEB_SCOPE_MAX_PAGES; page += 1) {
+    if (maxRows !== undefined && rows.length >= maxRows) break;
+    const requested = maxRows === undefined
+      ? SNAPSHOT_PAGE_SIZE
+      : Math.min(SNAPSHOT_PAGE_SIZE, maxRows - rows.length);
+    const from = page * SNAPSHOT_PAGE_SIZE;
+    let query = supabase
+      .from('club_snapshots')
+      .select('id, club_id, sync_run_id, captured_at, trophies, member_count, payload_hash')
+      .eq('club_id', validClubId)
+      .order('captured_at', { ascending: !newestFirst })
+      .order('id', { ascending: !newestFirst })
+      .range(from, from + requested - 1);
+    if (since !== null) query = query.gte('captured_at', since);
+    const { data, error } = await query;
+    const message = errorText(error);
+    if (message !== null) return emptyResult(message);
+
+    const batch = (data ?? []) as ClubSnapshotRow[];
+    for (const row of batch) {
+      if (seen.has(row.id)) continue;
+      seen.add(row.id);
+      rows.push(row);
+      if (maxRows !== undefined && rows.length >= maxRows) break;
+    }
+    if (batch.length < requested) break;
   }
-  if (input.limit !== undefined) query = query.limit(input.limit);
-  const { data, count, error } = await query;
-  return { rows: (data ?? []) as ClubSnapshotRow[], count: count ?? 0, error: errorText(error) };
+  return { rows, count: rows.length, error: null };
 }
 
 export async function getPlayerSnapshots(

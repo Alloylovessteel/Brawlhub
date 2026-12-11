@@ -13,7 +13,13 @@ type Tables = Record<string, Row[]>;
 interface QueryLog {
   readonly table: string;
   readonly select: string;
-  readonly filters: Row;
+  readonly filters: readonly Filter[];
+}
+
+interface Filter {
+  readonly kind: 'eq' | 'is' | 'in';
+  readonly field: string;
+  readonly value: unknown;
 }
 
 const OWNER_PROFILE = 'profile-owner';
@@ -42,16 +48,32 @@ function createFakeDb(tables: Tables) {
   function from(table: string) {
     const state = {
       select: '',
-      filters: {} as Row,
+      filters: [] as Filter[],
+      order: null as { field: string; ascending: boolean } | null,
+      range: null as readonly [number, number] | null,
       maybeSingle: false,
     };
 
     async function execute(): Promise<{ data: unknown; error: { message: string } | null }> {
-      queries.push({ table, select: state.select, filters: { ...state.filters } });
+      queries.push({ table, select: state.select, filters: [...state.filters] });
       let rows = [...(tables[table] ?? [])];
-      for (const [field, value] of Object.entries(state.filters)) {
-        rows = rows.filter((row) => (row[field] ?? null) === value);
+      for (const filter of state.filters) {
+        if (filter.kind === 'in') {
+          const values = Array.isArray(filter.value) ? filter.value : [];
+          rows = rows.filter((row) => values.includes(row[filter.field]));
+        } else {
+          rows = rows.filter((row) => (row[filter.field] ?? null) === filter.value);
+        }
       }
+      if (state.order !== null) {
+        const { field, ascending } = state.order;
+        rows = [...rows].sort((left, right) => {
+          const a = String(left[field] ?? '');
+          const b = String(right[field] ?? '');
+          return ascending ? a.localeCompare(b) : b.localeCompare(a);
+        });
+      }
+      if (state.range !== null) rows = rows.slice(state.range[0], state.range[1] + 1);
       return { data: state.maybeSingle ? (rows[0] ?? null) : rows, error: null };
     }
 
@@ -61,11 +83,23 @@ function createFakeDb(tables: Tables) {
         return builder;
       },
       eq: (field: string, value: unknown) => {
-        state.filters[field] = value;
+        state.filters.push({ kind: 'eq', field, value });
         return builder;
       },
       is: (field: string, value: unknown) => {
-        state.filters[field] = value;
+        state.filters.push({ kind: 'is', field, value });
+        return builder;
+      },
+      in: (field: string, value: unknown) => {
+        state.filters.push({ kind: 'in', field, value });
+        return builder;
+      },
+      order: (field: string, options: { ascending?: boolean } = {}) => {
+        state.order = { field, ascending: options.ascending ?? true };
+        return builder;
+      },
+      range: (start: number, end: number) => {
+        state.range = [start, end];
         return builder;
       },
       maybeSingle: () => {
@@ -284,5 +318,39 @@ describe('staff listing', () => {
     expect(clubOwner?.highestGlobalRole).toBeNull();
     expect(view.globalCount).toBe(0);
     expect(view.clubCount).toBe(1);
+  });
+
+  it('pages staff roles and reads only the referenced profiles and Discord users', async () => {
+    const tables: Tables = { profiles: [], user_roles: [], clubs: [], discord_users: [] };
+    const total = 1505;
+    for (let index = 0; index < total; index += 1) {
+      const suffix = String(index).padStart(5, '0');
+      const profileId = `profile-${suffix}`;
+      const discordUserId = `discord-${suffix}`;
+      tables['profiles']!.push({ id: profileId, discord_user_id: discordUserId });
+      tables['discord_users']!.push({ discord_user_id: discordUserId, username: `user-${index}` });
+      tables['user_roles']!.push({
+        id: `role-${suffix}`,
+        user_id: profileId,
+        scope: 'global',
+        club_id: null,
+        role: 'staff',
+        created_at: GRANTED_AT,
+      });
+    }
+    const fakeDb = createFakeDb(tables);
+
+    const view = await listStaff({ db: fakeDb as any });
+
+    expect(view.entries).toHaveLength(total);
+    expect(view.globalCount).toBe(total);
+    const roleQueries = fakeDb.queries.filter((query) => query.table === 'user_roles');
+    expect(roleQueries).toHaveLength(2);
+    expect(fakeDb.queries.filter((query) => query.table === 'profiles')).toHaveLength(
+      Math.ceil(total / 100),
+    );
+    expect(fakeDb.queries.filter((query) => query.table === 'discord_users')).toHaveLength(
+      Math.ceil(total / 100),
+    );
   });
 });

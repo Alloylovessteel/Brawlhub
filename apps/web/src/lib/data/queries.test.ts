@@ -424,6 +424,35 @@ describe('web scoped data reads', () => {
     }
   }, 15_000);
 
+  it('pages club snapshot history and can request only the newest snapshot', async () => {
+    const { getClubSnapshots } = await import('./queries');
+    const snapshotRow = (index: number) => ({
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      club_id: CLUB_A,
+      sync_run_id: `run-${index}`,
+      captured_at: new Date(Date.parse('2025-01-01T00:00:00.000Z') + index * 60_000).toISOString(),
+      trophies: 1000 + index,
+      member_count: 300,
+      payload_hash: `hash-${index}`,
+    });
+    state.tables['club_snapshots'] = Array.from({ length: 1500 }, (_, index) => snapshotRow(index));
+
+    const all = await getClubSnapshots(CLUB_A);
+    expect(all.error).toBeNull();
+    expect(all.rows).toHaveLength(1500);
+    expect(all.rows[1499]?.trophies).toBe(2499);
+
+    const newest = await getClubSnapshots(CLUB_A, { newestFirst: true, limit: 1 });
+    expect(newest.error).toBeNull();
+    expect(newest.rows).toHaveLength(1);
+    expect(newest.rows[0]?.trophies).toBe(2499);
+
+    const pages = state.calls.filter((call) => call.table === 'club_snapshots');
+    expect(pages[0]?.range).toEqual([0, 999]);
+    expect(pages[1]?.range).toEqual([1000, 1999]);
+    expect(pages.at(-1)?.range).toEqual([0, 0]);
+  });
+
   it('discovers snapshot clubs and pages each club separately for an unrestricted read', async () => {
     const { getAllClubSnapshots } = await import('./queries');
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-09T00:00:00.000Z'));
