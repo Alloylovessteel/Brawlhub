@@ -8,6 +8,8 @@ export {
   isUniqueViolation,
   payloadHash,
   recoverInterruptedSyncs,
+  loadRegisteredClubs,
+  listGuildIdsWithRegisteredClubs,
   runSync,
   runSyncForAllGuilds,
   sanitizeError,

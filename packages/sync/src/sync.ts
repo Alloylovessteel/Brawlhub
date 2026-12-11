@@ -62,6 +62,9 @@ const SYNC_WRITE_CONCURRENCY = 6;
 const PLAYER_WRITE_BATCH_SIZE = 200;
 const SNAPSHOT_READ_BATCH_SIZE = 200;
 const BATTLE_WRITE_BATCH_SIZE = 200;
+/** Registered clubs are paged so a REST row cap cannot hide clubs from sync. */
+const REGISTERED_CLUB_PAGE_SIZE = 1000;
+const MAX_REGISTERED_CLUB_PAGES = 1000;
 
 type EventType = 'join' | 'leave' | 'transfer';
 
@@ -2119,15 +2122,63 @@ export interface RunSyncOptions {
   onLockLost?: (reason: string) => void;
 }
 
-async function listGuildIdsWithRegisteredClubs(db: SupabaseClient): Promise<string[]> {
-  const result = await db.from('clubs').select('guild_id').is('archived_at', null);
-  requireOk(result.error, 'List guilds with registered clubs');
+export async function listGuildIdsWithRegisteredClubs(db: SupabaseClient): Promise<string[]> {
   const ids = new Set<string>();
-  for (const row of (result.data ?? []) as Array<{ guild_id?: string | null }>) {
-    const id = typeof row.guild_id === 'string' ? row.guild_id.trim() : '';
-    if (id.length > 0) ids.add(id);
+  const seen = new Set<string>();
+  for (let page = 0; page < MAX_REGISTERED_CLUB_PAGES; page += 1) {
+    const from = page * REGISTERED_CLUB_PAGE_SIZE;
+    const result = await db
+      .from('clubs')
+      .select('id, guild_id')
+      .is('archived_at', null)
+      .order('id', { ascending: true })
+      .range(from, from + REGISTERED_CLUB_PAGE_SIZE - 1);
+    requireOk(result.error, 'List guilds with registered clubs');
+    const batch = (result.data ?? []) as Array<{ id?: string | null; guild_id?: string | null }>;
+    for (const row of batch) {
+      const clubId = typeof row.id === 'string' ? row.id : null;
+      if (clubId !== null) {
+        if (seen.has(clubId)) continue;
+        seen.add(clubId);
+      }
+      const id = typeof row.guild_id === 'string' ? row.guild_id.trim() : '';
+      if (id.length > 0) ids.add(id);
+    }
+    if (batch.length < REGISTERED_CLUB_PAGE_SIZE) break;
   }
   return [...ids].sort();
+}
+
+/** Page every registered club so the REST row cap cannot silently skip a guild. */
+export async function loadRegisteredClubs(
+  db: SupabaseClient,
+  requestedGuildId: string | undefined,
+): Promise<ClubRow[]> {
+  const rows: ClubRow[] = [];
+  const seen = new Set<string>();
+  for (let page = 0; page < MAX_REGISTERED_CLUB_PAGES; page += 1) {
+    const from = page * REGISTERED_CLUB_PAGE_SIZE;
+    let query = db
+      .from('clubs')
+      .select('id, tag, name, guild_id')
+      .is('archived_at', null)
+      .order('tag', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, from + REGISTERED_CLUB_PAGE_SIZE - 1);
+    if (requestedGuildId !== undefined && requestedGuildId.length > 0) {
+      query = query.eq('guild_id', requestedGuildId);
+    }
+    const result = await query;
+    requireOk(result.error, 'Load registered clubs');
+    const batch = (result.data ?? []) as ClubRow[];
+    for (const row of batch) {
+      if (typeof row?.id !== 'string' || seen.has(row.id)) continue;
+      seen.add(row.id);
+      rows.push(row);
+    }
+    if (batch.length < REGISTERED_CLUB_PAGE_SIZE) break;
+  }
+  return rows;
 }
 
 /**
@@ -2279,19 +2330,7 @@ export async function runSync(options: RunSyncOptions = {}): Promise<SyncResult>
 
   let clubRows: ClubRow[];
   try {
-    let clubsQuery = db
-      .from('clubs')
-      .select('id, tag, name, guild_id')
-      .is('archived_at', null)
-      .order('tag', {
-        ascending: true,
-      });
-    if (requestedGuildId !== undefined && requestedGuildId.length > 0) {
-      clubsQuery = clubsQuery.eq('guild_id', requestedGuildId);
-    }
-    const clubsResult = await clubsQuery;
-    requireOk(clubsResult.error, 'Load registered clubs');
-    clubRows = (clubsResult.data ?? []) as ClubRow[];
+    clubRows = await loadRegisteredClubs(db, requestedGuildId);
   } catch (error) {
     const message = sanitizeError(error);
     log.error('Sync failed before acquiring a run', { message, scope });

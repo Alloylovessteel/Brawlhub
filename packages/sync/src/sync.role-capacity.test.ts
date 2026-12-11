@@ -11,6 +11,7 @@ type Call = {
   filters: Record<string, unknown>;
   orders: Array<{ column: string; options: unknown }>;
   limit: number | undefined;
+  range: readonly [number, number] | undefined;
   mode: 'array' | 'single' | 'maybeSingle';
 };
 
@@ -31,6 +32,7 @@ vi.mock('@brawlhub/database', () => {
     private filters: Record<string, unknown> = {};
     private orders: Array<{ column: string; options: unknown }> = [];
     private limitValue: number | undefined = undefined;
+    private rangeValue: readonly [number, number] | undefined = undefined;
     private operationPayload: unknown = undefined;
     private operationOptions: unknown = undefined;
 
@@ -97,6 +99,11 @@ vi.mock('@brawlhub/database', () => {
       return this;
     }
 
+    range(start: number, end: number): this {
+      this.rangeValue = [start, end];
+      return this;
+    }
+
     maybeSingle(): Promise<any> {
       this.mode = 'maybeSingle';
       return this.execute();
@@ -117,6 +124,7 @@ vi.mock('@brawlhub/database', () => {
         filters: this.filters,
         orders: this.orders,
         limit: this.limitValue,
+        range: this.rangeValue,
         mode: this.mode,
       };
       this.state.calls.push(call);
@@ -126,10 +134,14 @@ vi.mock('@brawlhub/database', () => {
       }
       const response = await handler(call);
       const error = response.error ?? null;
+      const ranged =
+        this.rangeValue === undefined || !Array.isArray(response.data)
+          ? response.data
+          : response.data.slice(this.rangeValue[0], this.rangeValue[1] + 1);
       if (this.mode === 'array') {
-        return { data: Array.isArray(response.data) ? response.data : [], error };
+        return { data: Array.isArray(ranged) ? ranged : [], error };
       }
-      const row = Array.isArray(response.data) ? response.data[0] : response.data;
+      const row = Array.isArray(ranged) ? ranged[0] : ranged;
       return { data: row ?? null, error };
     }
 
@@ -156,6 +168,7 @@ vi.mock('@brawlhub/database', () => {
           filters: {},
           orders: [],
           limit: undefined,
+          range: undefined,
           mode: 'array',
         };
         fake.state.calls.push(call);
