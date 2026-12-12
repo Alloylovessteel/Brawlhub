@@ -631,3 +631,51 @@ describe('overview aggregates', () => {
     expect(overview.clubs).toBe(0);
   });
 });
+
+describe('player history paging', () => {
+  beforeEach(() => {
+    state.tables = {};
+    state.calls = [];
+    state.rpc.mockReset();
+    (globalThis as any).__brawlhubWebClient = createClient();
+  });
+
+  it('pages player membership and event history past the REST cap', async () => {
+    const { getPlayerEvents, getPlayerMemberships } = await import('./queries');
+    state.tables['club_memberships'] = Array.from({ length: 1205 }, (_, index) => ({
+      id: `10000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      club_id: CLUB_A,
+      player_id: PLAYER_A,
+      role: 'member',
+      valid_from: new Date(Date.parse('2024-01-01T00:00:00.000Z') + index * 60_000).toISOString(),
+      valid_to: null,
+      club: { id: CLUB_A, guild_id: '1', tag: '#A', name: 'Alpha', badge_id: null },
+    }));
+    state.tables['membership_events'] = Array.from({ length: 1205 }, (_, index) => ({
+      id: `20000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      player_id: PLAYER_A,
+      from_club_id: null,
+      to_club_id: CLUB_A,
+      event_type: 'joined',
+      detected_at: new Date(Date.parse('2024-01-01T00:00:00.000Z') + index * 60_000).toISOString(),
+      player: null,
+      from_club: null,
+      to_club: null,
+    }));
+
+    const memberships = await getPlayerMemberships(PLAYER_A);
+    expect(memberships.error).toBeNull();
+    expect(memberships.rows).toHaveLength(1205);
+    expect(memberships.count).toBe(1205);
+
+    const events = await getPlayerEvents(PLAYER_A);
+    expect(events.error).toBeNull();
+    expect(events.rows).toHaveLength(1205);
+    expect(events.count).toBe(1205);
+
+    const membershipPages = state.calls.filter((call) => call.table === 'club_memberships');
+    const eventPages = state.calls.filter((call) => call.table === 'membership_events');
+    expect(membershipPages.map((call) => call.range)).toEqual([[0, 999], [1000, 1999]]);
+    expect(eventPages.map((call) => call.range)).toEqual([[0, 999], [1000, 1999]]);
+  });
+});

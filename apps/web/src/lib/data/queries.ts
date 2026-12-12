@@ -550,17 +550,37 @@ export async function getPlayerMemberships(
   if (validId === null) return emptyResult('Invalid player id');
   if (scopeEmpty(options.allowedClubIds)) return emptyResult(null);
   const supabase = await createServerSupabaseClient();
-  let query = supabase
-    .from('club_memberships')
-    .select(
-      'id, club_id, player_id, role, valid_from, valid_to, club:clubs!club_memberships_club_id_fkey(id, guild_id, tag, name, badge_id)',
-      { count: 'exact' },
-    )
-    .eq('player_id', validId)
-    .order('valid_from', { ascending: false });
-  if (options.allowedClubIds !== undefined) query = query.in('club_id', [...options.allowedClubIds]);
-  const { data, count, error } = await query;
-  return { rows: normalizeMemberships(data), count: count ?? 0, error: errorText(error) };
+  // A long-lived player can accumulate more than one REST page of membership
+  // history, so page by a stable order instead of silently truncating it.
+  const rows: MembershipRow[] = [];
+  const seen = new Set<string>();
+  let total: number | null = null;
+  for (let page = 0; page < WEB_SCOPE_MAX_PAGES; page += 1) {
+    const from = page * WEB_SCOPE_PAGE_SIZE;
+    let query = supabase
+      .from('club_memberships')
+      .select(
+        'id, club_id, player_id, role, valid_from, valid_to, club:clubs!club_memberships_club_id_fkey(id, guild_id, tag, name, badge_id)',
+        { count: 'exact' },
+      )
+      .eq('player_id', validId)
+      .order('valid_from', { ascending: false })
+      .order('id', { ascending: false })
+      .range(from, from + WEB_SCOPE_PAGE_SIZE - 1);
+    if (options.allowedClubIds !== undefined) query = query.in('club_id', [...options.allowedClubIds]);
+    const { data, count, error } = await query;
+    const message = errorText(error);
+    if (message !== null) return emptyResult(message);
+    total = count ?? total;
+    const batch = normalizeMemberships(data);
+    for (const row of batch) {
+      if (seen.has(row.id)) continue;
+      seen.add(row.id);
+      rows.push(row);
+    }
+    if ((data?.length ?? 0) < WEB_SCOPE_PAGE_SIZE) break;
+  }
+  return { rows, count: total ?? rows.length, error: null };
 }
 
 const EVENT_SELECT = `
@@ -619,17 +639,34 @@ export async function getPlayerEvents(
   if (validId === null) return emptyResult('Invalid player id');
   if (scopeEmpty(options.allowedClubIds)) return emptyResult(null);
   const supabase = await createServerSupabaseClient();
-  let query = supabase
-    .from('membership_events')
-    .select(EVENT_SELECT)
-    .eq('player_id', validId)
-    .order('detected_at', { ascending: false });
-  if (options.allowedClubIds !== undefined) {
-    const ids = [...options.allowedClubIds].join(',');
-    query = query.or(`from_club_id.in.(${ids}),to_club_id.in.(${ids})`);
+  // Membership events are append-only, so a player can exceed the REST cap.
+  const rows: MembershipEventRow[] = [];
+  const seen = new Set<string>();
+  for (let page = 0; page < WEB_SCOPE_MAX_PAGES; page += 1) {
+    const from = page * WEB_SCOPE_PAGE_SIZE;
+    let query = supabase
+      .from('membership_events')
+      .select(EVENT_SELECT)
+      .eq('player_id', validId)
+      .order('detected_at', { ascending: false })
+      .order('id', { ascending: false })
+      .range(from, from + WEB_SCOPE_PAGE_SIZE - 1);
+    if (options.allowedClubIds !== undefined) {
+      const ids = [...options.allowedClubIds].join(',');
+      query = query.or(`from_club_id.in.(${ids}),to_club_id.in.(${ids})`);
+    }
+    const { data, error } = await query;
+    const message = errorText(error);
+    if (message !== null) return emptyResult(message);
+    const batch = data ?? [];
+    for (const row of normalizeEvents(batch)) {
+      if (seen.has(row.id)) continue;
+      seen.add(row.id);
+      rows.push(row);
+    }
+    if (batch.length < WEB_SCOPE_PAGE_SIZE) break;
   }
-  const { data, error } = await query;
-  return { rows: normalizeEvents(data), count: data?.length ?? 0, error: errorText(error) };
+  return { rows, count: rows.length, error: null };
 }
 
 export async function getClubSnapshots(
