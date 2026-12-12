@@ -353,6 +353,18 @@ export async function collectBattleLogs(
     }
   }
 
+  // Diagnostic only: every run re-offers each player's recent battle log and
+  // the unique index discards the duplicates. Comparing offered vs inserted
+  // shows how much redundant write traffic a run generates, which is what
+  // drives log-ingestion volume between syncs. No behavior change.
+  log.info('Battle log sync summary', {
+    syncRunId,
+    playersScanned: pending.length,
+    battleRowsOffered: rows.length,
+    battleRowsInserted: inserted,
+    battleRowsRedundant: rows.length - inserted,
+  });
+
   const updates: Array<{ player_id: string; last_battle_at: string }> = [];
   for (const item of pending) {
     if (item.latest === null || failedPlayers.has(item.playerId)) continue;
