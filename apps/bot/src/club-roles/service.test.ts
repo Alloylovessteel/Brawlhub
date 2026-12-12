@@ -8,6 +8,7 @@ import {
   chooseHighestClubRole,
   clubRoleRankFromRole,
   loadGuildClubRoleState,
+  listGuildsWithClubRoleMappings,
   readGuildMembershipRoles,
   readGuildMembershipRolesRead,
   refreshGuildClubRoles,
@@ -72,6 +73,7 @@ function fakeDb(handlers: Record<string, Handler>): {
     private payload: Record<string, unknown> | undefined;
     private options: Record<string, unknown> | undefined;
     private readonly filters: Filter[] = [];
+    private rangeValue: [number, number] | undefined;
 
     constructor(private readonly table: string) {}
 
@@ -124,6 +126,15 @@ function fakeDb(handlers: Record<string, Handler>): {
       return this;
     }
 
+    order(): this {
+      return this;
+    }
+
+    range(start: number, end: number): this {
+      this.rangeValue = [start, end];
+      return this;
+    }
+
     then<TResult1 = unknown, TResult2 = never>(
       onfulfilled?: ((value: { data: unknown; error: unknown }) => TResult1 | PromiseLike<TResult1>) | null,
       onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
@@ -131,10 +142,11 @@ function fakeDb(handlers: Record<string, Handler>): {
       const call = this.recordCall();
       const handler =
         handlers[`${this.table}:${this.operation}`] ?? (() => ({ data: null, error: null }));
-      return Promise.resolve(handler(call.payload, call.options, call.filters)).then(
-        onfulfilled,
-        onrejected,
-      );
+      const result = handler(call.payload, call.options, call.filters);
+      if (this.rangeValue !== undefined && Array.isArray(result.data)) {
+        result.data = result.data.slice(this.rangeValue[0], this.rangeValue[1] + 1);
+      }
+      return Promise.resolve(result).then(onfulfilled, onrejected);
     }
   }
 
@@ -547,5 +559,24 @@ describe('refreshGuildClubRoles', () => {
     expect(result).toMatchObject({ configured: true, planned: 1, cleanedMembers: 0 });
     expect(fetch).toHaveBeenCalledWith('983248496884875286');
     expect(fetch).not.toHaveBeenCalledWith();
+  });
+});
+
+describe('listGuildsWithClubRoleMappings', () => {
+  it('pages club-role guilds past the REST row cap', async () => {
+    const rows = Array.from({ length: 1205 }, (_, index) => ({
+      guild_id: String(700_000_000_000_000_000n + BigInt(index)),
+      club_role_ids: { president: '333333333333333333' },
+    }));
+    const { db, calls } = fakeDb({
+      'guild_settings:select': () => ({ data: rows, error: null }),
+    });
+
+    const states = await listGuildsWithClubRoleMappings(db);
+
+    expect(states).toHaveLength(1205);
+    expect(states[0]?.guildId).toBe('700000000000000000');
+    expect(states[1204]?.guildId).toBe('700000000000001204');
+    expect(calls.filter((call) => call.table === 'guild_settings')).toHaveLength(2);
   });
 });

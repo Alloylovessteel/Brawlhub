@@ -18,6 +18,9 @@ const MAX_INACTIVE_PER_CLUB = 8;
 // case a large guild tracks more than a thousand current memberships.
 const MEMBERSHIP_READ_PAGE_SIZE = 1000;
 const MEMBERSHIP_READ_MAX_PAGES = 100;
+// Global report discovery has the same max_rows cap as membership reads.
+const INACTIVITY_GUILD_PAGE_SIZE = 1000;
+const MAX_INACTIVITY_GUILD_PAGES = 1000;
 
 export const MIN_INACTIVITY_DAYS = 1;
 export const MAX_INACTIVITY_DAYS = 365;
@@ -464,7 +467,7 @@ export interface InactivityDeliveryTarget {
   readonly periodKey?: string;
 }
 
-interface InactivityWorkItem {
+export interface InactivityWorkItem {
   readonly guildId: string;
   readonly channelId: string;
   readonly periodKey: string;
@@ -496,6 +499,41 @@ async function readInactivityDaysByGuild(
     }
   }
   return daysByGuild;
+}
+
+/** Every configured inactivity digest target, paged past the REST row cap. */
+export async function listInactivityReportGuilds(
+  db: SupabaseClient,
+  periodKey: string,
+  token: string | undefined,
+): Promise<InactivityWorkItem[] | null> {
+  const work: InactivityWorkItem[] = [];
+  for (let page = 0; page < MAX_INACTIVITY_GUILD_PAGES; page += 1) {
+    const from = page * INACTIVITY_GUILD_PAGE_SIZE;
+    const settings = await db
+      .from('guild_settings')
+      .select('guild_id, report_inactivity_days, report_inactivity_channel_id, overview_channel_id')
+      .not('report_inactivity_days', 'is', null)
+      .order('guild_id', { ascending: true })
+      .range(from, from + INACTIVITY_GUILD_PAGE_SIZE - 1);
+    if (settings.error) {
+      logger.warn('Could not read inactivity report guilds', { error: safeError(settings.error, token) });
+      return null;
+    }
+    const batch = settings.data ?? [];
+    for (const row of batch) {
+      const item = record(row);
+      const guildId = asString(item?.['guild_id']);
+      const days = normalizeInactivityDays(item?.['report_inactivity_days']);
+      if (guildId === null || days === null) continue;
+      const channelId =
+        asString(item?.['report_inactivity_channel_id']) ?? asString(item?.['overview_channel_id']);
+      if (channelId === null) continue;
+      work.push({ guildId, channelId, periodKey, days });
+    }
+    if (batch.length < INACTIVITY_GUILD_PAGE_SIZE) break;
+  }
+  return work;
 }
 
 /** Post the inactivity digest once per guild and UTC day, editing replays in place. */
@@ -530,24 +568,9 @@ export async function postInactivityReports(
       }];
     });
   } else {
-    const settings = await db
-      .from('guild_settings')
-      .select('guild_id, report_inactivity_days, report_inactivity_channel_id, overview_channel_id')
-      .not('report_inactivity_days', 'is', null);
-    if (settings.error) {
-      logger.warn('Could not read inactivity report guilds', { error: safeError(settings.error, token) });
-      return { posted: 0, failed: 1 };
-    }
-    work = (settings.data ?? []).flatMap((row) => {
-      const item = record(row);
-      const guildId = asString(item?.['guild_id']);
-      const days = normalizeInactivityDays(item?.['report_inactivity_days']);
-      if (guildId === null || days === null) return [];
-      const channelId =
-        asString(item?.['report_inactivity_channel_id']) ?? asString(item?.['overview_channel_id']);
-      if (channelId === null) return [];
-      return [{ guildId, channelId, periodKey: defaultPeriodKey, days }];
-    });
+    const configured = await listInactivityReportGuilds(db, defaultPeriodKey, token);
+    if (configured === null) return { posted: 0, failed: 1 };
+    work = configured;
   }
 
   let posted = 0;

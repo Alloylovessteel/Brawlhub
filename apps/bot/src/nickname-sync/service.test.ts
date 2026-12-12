@@ -6,6 +6,7 @@ import {
   listGuildClubNicknamePrefixes,
   loadClubNicknamePrefix,
   loadGuildNicknameSettings,
+  listNicknameSyncGuildIds,
   normalizePrefix,
   reconcileMemberNickname,
   refreshAllConfiguredNicknames,
@@ -51,6 +52,7 @@ class FakeQuery {
   private readonly filters: Filter[] = [];
   private resultMode: 'many' | 'maybe' | 'single' = 'many';
   private payload: Row | undefined;
+  private rangeValue: [number, number] | undefined;
 
   constructor(
     private readonly db: FakeDb,
@@ -78,6 +80,11 @@ class FakeQuery {
   }
 
   order(): this {
+    return this;
+  }
+
+  range(start: number, end: number): this {
+    this.rangeValue = [start, end];
     return this;
   }
 
@@ -172,7 +179,11 @@ class FakeQuery {
         ? { data: null, error: { message: 'no rows' } }
         : { data: selected[0], error: null };
     }
-    return { data: [...selected], error: null };
+    const page =
+      this.rangeValue === undefined
+        ? selected
+        : selected.slice(this.rangeValue[0], this.rangeValue[1] + 1);
+    return { data: [...page], error: null };
   }
 }
 
@@ -1511,5 +1522,21 @@ describe('club nickname prefixes', () => {
     expect(summary.updated).toBe(1);
     expect(setNicknames[USER_ID]).toHaveBeenCalledWith('[ALPHA] Alpha', REASON);
     expect(setNicknames[OTHER_USER_ID]).not.toHaveBeenCalled();
+  });
+});
+
+describe('listNicknameSyncGuildIds', () => {
+  it('pages enabled guilds past the REST row cap', async () => {
+    const settingsRows = Array.from({ length: 1205 }, (_, index) => ({
+      guild_id: String(900_000_000_000_000_000n + BigInt(index)),
+      nickname_sync_enabled: true,
+    }));
+    const db = new FakeDb({ settingsRows });
+
+    const guildIds = await listNicknameSyncGuildIds(db.client);
+
+    expect(guildIds).toHaveLength(1205);
+    expect(guildIds[0]).toBe('900000000000000000');
+    expect(guildIds[1204]).toBe('900000000000001204');
   });
 });

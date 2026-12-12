@@ -24,6 +24,10 @@ const NICKNAME_PAGE_SIZE = 1000;
 const MAX_NICKNAME_PAGES = 100;
 const ACTIVE_GUILD_PAGE_SIZE = 1000;
 const MAX_ACTIVE_GUILD_PAGES = 100;
+// Whole-guild discovery must page: one capped response would silently leave
+// the remaining enabled guilds without nickname updates.
+const NICKNAME_GUILD_PAGE_SIZE = 1000;
+const MAX_NICKNAME_GUILD_PAGES = 1000;
 
 /** A known freshly linked main account, used to avoid relisting the whole guild. */
 export interface KnownVerifiedMain {
@@ -1613,6 +1617,28 @@ export async function refreshNicknamesForClub(
   return summary;
 }
 
+/** Guild IDs with nickname sync enabled, paged past the REST row cap. */
+export async function listNicknameSyncGuildIds(db: SupabaseClient): Promise<string[]> {
+  const guildIds: string[] = [];
+  for (let page = 0; page < MAX_NICKNAME_GUILD_PAGES; page += 1) {
+    const from = page * NICKNAME_GUILD_PAGE_SIZE;
+    const result = await db
+      .from('guild_settings')
+      .select('guild_id')
+      .eq('nickname_sync_enabled', true)
+      .order('guild_id', { ascending: true })
+      .range(from, from + NICKNAME_GUILD_PAGE_SIZE - 1);
+    requireOk(result.error, 'Read guilds configured for nickname sync');
+    const batch = result.data ?? [];
+    for (const value of batch) {
+      const guildId = asString(record(value)?.['guild_id']);
+      if (guildId !== null && SNOWFLAKE_PATTERN.test(guildId)) guildIds.push(guildId);
+    }
+    if (batch.length < NICKNAME_GUILD_PAGE_SIZE) break;
+  }
+  return guildIds;
+}
+
 /**
  * Refresh enabled guilds and retry cleanup for disabled guilds that still have
  * active ledger rows. A failed cleanup must stay visible until it succeeds.
@@ -1625,14 +1651,7 @@ export async function refreshAllConfiguredNicknames(
   const summary = emptySummary();
   let configuredGuildIds: string[] = [];
   try {
-    const result = await db
-      .from('guild_settings')
-      .select('guild_id')
-      .eq('nickname_sync_enabled', true);
-    requireOk(result.error, 'Read guilds configured for nickname sync');
-    configuredGuildIds = (result.data ?? [])
-      .map((value: unknown) => asString(record(value)?.['guild_id']))
-      .filter((id): id is string => id !== null && SNOWFLAKE_PATTERN.test(id));
+    configuredGuildIds = await listNicknameSyncGuildIds(db);
   } catch (error) {
     summary.failures += 1;
     summary.cleanupIncomplete = true;

@@ -5,6 +5,7 @@ import type { AdminActor } from '../admin/types.js';
 import {
   buildInactivityEmbed,
   buildInactivitySettingsEmbed,
+  listInactivityReportGuilds,
   loadInactivityData,
   normalizeInactivityDays,
   postInactivityReports,
@@ -766,5 +767,26 @@ describe('postInactivityReports', () => {
     });
 
     expect(ledger.rows()[0]?.message_id).toMatch(/^claim:[^:]+:sending$/);
+  });
+});
+
+describe('listInactivityReportGuilds', () => {
+  it('pages configured digests past the REST row cap', async () => {
+    const rows = Array.from({ length: 1205 }, (_, index) => ({
+      guild_id: String(800_000_000_000_000_000n + BigInt(index)),
+      report_inactivity_days: 7,
+      report_inactivity_channel_id: CHANNEL_ID,
+      overview_channel_id: null,
+    }));
+    const { db, calls } = fakeDb({
+      'guild_settings:select': () => ({ data: rows, error: null }),
+    });
+
+    const work = await listInactivityReportGuilds(db, '2026-12-12', undefined);
+
+    expect(work).toHaveLength(1205);
+    expect(work?.[0]?.guildId).toBe('800000000000000000');
+    expect(work?.[1204]?.guildId).toBe('800000000000001204');
+    expect(calls.filter((call) => call.table === 'guild_settings')).toHaveLength(2);
   });
 });

@@ -10,6 +10,10 @@ import { listGuildVerifiedLinks } from '../verification/service.js';
 
 const logger = createLogger('bot/club-roles');
 const SNOWFLAKE_PATTERN = /^\d{17,20}$/;
+// PostgREST caps a single response at max_rows (1000 by default), so a
+// whole-guild settings scan has to page or large deployments lose guilds.
+const GUILD_SETTINGS_PAGE_SIZE = 1000;
+const MAX_GUILD_SETTINGS_PAGES = 1000;
 
 /** Only these three Brawl Stars roster ranks receive automatic Discord roles. */
 export const CLUB_ROLE_RANKS = ['president', 'vicePresident', 'senior'] as const;
@@ -556,6 +560,35 @@ export async function refreshMemberClubRoles(
 }
 
 /**
+ * Read every guild with club-role settings, paged past the REST row cap. Each
+ * guild only needs its own rows, but discovery is global, so one capped
+ * response would silently skip guilds.
+ */
+export async function listGuildsWithClubRoleMappings(
+  db: SupabaseClient,
+): Promise<GuildClubRoleState[]> {
+  const states: GuildClubRoleState[] = [];
+  for (let page = 0; page < MAX_GUILD_SETTINGS_PAGES; page += 1) {
+    const from = page * GUILD_SETTINGS_PAGE_SIZE;
+    const result = await db
+      .from('guild_settings')
+      .select('guild_id, club_role_ids')
+      .order('guild_id', { ascending: true })
+      .range(from, from + GUILD_SETTINGS_PAGE_SIZE - 1);
+    requireOk(result.error, 'Read guilds with club role settings');
+    const batch = result.data ?? [];
+    for (const value of batch) {
+      const row = record(value);
+      const guildId = asString(row?.['guild_id']);
+      if (guildId === null || !SNOWFLAKE_PATTERN.test(guildId)) continue;
+      states.push({ guildId, mapping: parseMapping(row?.['club_role_ids']) });
+    }
+    if (batch.length < GUILD_SETTINGS_PAGE_SIZE) break;
+  }
+  return states;
+}
+
+/**
  * Refresh every guild that has club roles configured. Used after a successful
  * sync batch; guilds are fetched by their own ID and all data remains scoped
  * to that guild.
@@ -565,10 +598,7 @@ export async function refreshAllConfiguredClubRoles(
   options: ClubRoleServiceOptions = {},
 ): Promise<RefreshAllClubRolesResult> {
   const db = dbFor(options);
-  const result = await db
-    .from('guild_settings')
-    .select('guild_id, club_role_ids');
-  requireOk(result.error, 'Read guilds with club role settings');
+  const configured = await listGuildsWithClubRoleMappings(db);
 
   const totals: { -readonly [K in keyof RefreshAllClubRolesResult]: RefreshAllClubRolesResult[K] } = {
     guilds: 0,
@@ -579,12 +609,8 @@ export async function refreshAllConfiguredClubRoles(
     errors: 0,
   };
 
-  for (const value of result.data ?? []) {
-    const row = record(value);
-    const guildId = asString(row?.['guild_id']);
-    if (guildId === null || Object.keys(parseMapping(row?.['club_role_ids'])).length === 0) {
-      continue;
-    }
+  for (const { guildId, mapping } of configured) {
+    if (Object.keys(mapping).length === 0) continue;
 
     let guild: Guild | null = null;
     try {
