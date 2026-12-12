@@ -42,6 +42,10 @@ import {
 const logger = createLogger('bot/role-automation');
 const SNOWFLAKE_PATTERN = /^\d{17,20}$/;
 const ROLE_REASON = 'BrawlHub auto roles';
+// One guild has several config rows (role kind × tier), so a single capped
+// response could cover only a handful of guilds. Page the distinct guild scope.
+const CONFIGURED_GUILD_PAGE_SIZE = 1000;
+const MAX_CONFIGURED_GUILD_PAGES = 1000;
 
 const PLAYER_COLUMNS = [
   'id',
@@ -1522,6 +1526,31 @@ export async function reconcileGuildRoles(
   }
 }
 
+/** Every guild with at least one enabled auto-role rule, paged past the REST cap. */
+export async function listConfiguredAutoRoleGuildIds(db: SupabaseClient): Promise<string[]> {
+  const configuredGuilds: string[] = [];
+  const seenGuilds = new Set<string>();
+  for (let page = 0; page < MAX_CONFIGURED_GUILD_PAGES; page += 1) {
+    const from = page * CONFIGURED_GUILD_PAGE_SIZE;
+    const result = await db
+      .from('guild_auto_role_configs')
+      .select('guild_id')
+      .eq('enabled', true)
+      .order('guild_id', { ascending: true })
+      .range(from, from + CONFIGURED_GUILD_PAGE_SIZE - 1);
+    requireOk(result.error, 'Read guilds with auto role configuration');
+    const batch = result.data ?? [];
+    for (const value of batch) {
+      const guildId = asString(record(value)?.['guild_id']);
+      if (guildId === null || !SNOWFLAKE_PATTERN.test(guildId) || seenGuilds.has(guildId)) continue;
+      seenGuilds.add(guildId);
+      configuredGuilds.push(guildId);
+    }
+    if (batch.length < CONFIGURED_GUILD_PAGE_SIZE) break;
+  }
+  return unique(configuredGuilds);
+}
+
 /** Reconcile every configured guild. Returns aggregate counts for the caller. */
 export async function reconcileAllConfiguredRoles(
   client: Client,
@@ -1529,14 +1558,7 @@ export async function reconcileAllConfiguredRoles(
 ): Promise<ReconcileAllRolesResult> {
   setRoleAutomationClient(client);
   const db = dbFor(options);
-  const result = await db.from('guild_auto_role_configs').select('guild_id').eq('enabled', true);
-  requireOk(result.error, 'Read guilds with auto role configuration');
-  const guildIds = unique(
-    (result.data ?? [])
-      .map((value) => asString(record(value)?.['guild_id']))
-      .filter((guildId): guildId is string => guildId !== null)
-      .filter((guildId) => SNOWFLAKE_PATTERN.test(guildId)),
-  );
+  const guildIds = await listConfiguredAutoRoleGuildIds(db);
 
   const totals: MutableCounts & { guilds: number; configuredGuilds: number } = {
     ...freshCounts(),

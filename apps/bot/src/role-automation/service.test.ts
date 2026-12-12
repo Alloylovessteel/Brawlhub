@@ -48,6 +48,7 @@ import {
   assignUnverifiedRoleOnJoin,
   clearAutoRoleRule,
   getAutoRoleRule,
+  listConfiguredAutoRoleGuildIds,
   reconcileGuildRoles,
   reconcileGuildRolesAfterUnverify,
   reconcileGuildRolesForPlayer,
@@ -941,5 +942,25 @@ describe('individual auto-role rules', () => {
     ).toBeNull();
     expect(fake.tables.guild_auto_role_configs).toHaveLength(1);
     expect(fake.tables.guild_auto_role_configs[0]?.['role_kind']).toBe('trophy');
+  });
+});
+
+describe('configured auto-role guild scope', () => {
+  it('returns every guild past the config row cap', async () => {
+    const fake = createFakeDb();
+    fake.tables.guild_auto_role_configs = Array.from({ length: 1505 }, (_, index) => ({
+      guild_id: String(100_000_000_000_000_000n + BigInt(index)),
+      role_kind: 'verify',
+      tier_key: 'member',
+      discord_role_id: MANAGED_ROLE,
+      enabled: true,
+      priority: 1,
+    }));
+
+    const guildIds = await listConfiguredAutoRoleGuildIds(fake.db as any);
+
+    expect(guildIds).toHaveLength(1505);
+    expect(guildIds[0]).toBe('100000000000000000');
+    expect(guildIds[1504]).toBe('100000000000001504');
   });
 });
