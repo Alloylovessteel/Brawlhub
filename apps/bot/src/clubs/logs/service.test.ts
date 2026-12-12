@@ -180,6 +180,7 @@ import {
   markClubLogDigestClaimDelivered,
   markClubLogDigestPosted,
   markClubLogEventsDelivered,
+  readClubLogGuildIds,
   readPostedClubLogDigests,
   rekeyClubLogDigestPost,
   releaseClubLogDigestClaims,
@@ -1254,5 +1255,23 @@ describe('digest post ledger', () => {
         `claim:claim-1:loading:${secondKey}`,
       ],
     });
+  });
+});
+
+describe('readClubLogGuildIds', () => {
+  it('pages subscribed guilds past the REST row cap', async () => {
+    const rows = Array.from({ length: 1205 }, (_, index) => ({
+      guild_id: String(600_000_000_000_000_000n + BigInt(index)),
+    }));
+    setHandler('guild_club_logs:select', (call) => ({
+      data: rows.slice(call.range?.from ?? 0, (call.range?.to ?? rows.length - 1) + 1),
+      error: null,
+    }));
+
+    const ids = await readClubLogGuildIds();
+
+    expect(ids).toHaveLength(1205);
+    expect(ids[0]).toBe('600000000000000000');
+    expect(ids[1204]).toBe('600000000000001204');
   });
 });

@@ -39,6 +39,9 @@ interface GrantConfig {
 const logger = createLogger('bot/discord-grants');
 const SNOWFLAKE = /^\d{17,20}$/;
 const MAX_ROLE_MEMBERS_PER_EVENT = 50;
+// Club discovery is a whole-table read; large deployments exceed max_rows.
+const CLUB_REF_PAGE_SIZE = 1000;
+const CLUB_REF_MAX_PAGES = 1000;
 const inFlight = new Set<string>();
 let cachedConfig: GrantConfig | null = null;
 
@@ -150,6 +153,34 @@ function deriveGrants(
   return [...grants.values()];
 }
 
+/** Every active registered club, paged past the REST row cap. */
+async function readActiveClubRefs(
+  db: ReturnType<typeof createTrustedClient>,
+): Promise<{ data: ClubRef[] | null; error: unknown }> {
+  const refs: ClubRef[] = [];
+  const seen = new Set<string>();
+  for (let page = 0; page < CLUB_REF_MAX_PAGES; page += 1) {
+    const from = page * CLUB_REF_PAGE_SIZE;
+    const result = await db
+      .from('clubs')
+      .select('id, tag')
+      .is('archived_at', null)
+      .order('id', { ascending: true })
+      .range(from, from + CLUB_REF_PAGE_SIZE - 1);
+    if (result.error !== null && result.error !== undefined) {
+      return { data: null, error: result.error };
+    }
+    const batch = (result.data ?? []) as ClubRef[];
+    for (const row of batch) {
+      if (typeof row.id !== 'string' || seen.has(row.id)) continue;
+      seen.add(row.id);
+      refs.push(row);
+    }
+    if (batch.length < CLUB_REF_PAGE_SIZE) break;
+  }
+  return { data: refs, error: null };
+}
+
 /** Re-read the member and refresh Discord-sourced grants only when they changed. */
 export async function recheckDiscordGrantsForMember(member: GuildMember): Promise<void> {
   if (inFlight.has(member.id)) return;
@@ -160,7 +191,7 @@ export async function recheckDiscordGrantsForMember(member: GuildMember): Promis
     if (profileId === null) return;
 
     const [clubsResult, rolesResult] = await Promise.all([
-      db.from('clubs').select('id, tag').is('archived_at', null),
+      readActiveClubRefs(db),
       db
         .from('user_roles')
         .select('scope, club_id, role, source')
@@ -169,7 +200,7 @@ export async function recheckDiscordGrantsForMember(member: GuildMember): Promis
     if (clubsResult.error !== null && clubsResult.error !== undefined) return;
     if (rolesResult.error !== null && rolesResult.error !== undefined) return;
 
-    const clubs = (clubsResult.data ?? []) as ClubRef[];
+    const clubs = clubsResult.data ?? [];
     const derived = deriveGrants(member, clubs, roleConfig());
     const current = ((rolesResult.data ?? []) as RoleRow[])
       .filter((row) => row.source === 'discord')

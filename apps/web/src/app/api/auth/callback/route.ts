@@ -7,9 +7,10 @@ import {
   getOwnerRoleIds,
   safeNextPath,
 } from '@/lib/auth/config';
+import { readActiveClubRefs } from '@/lib/auth/clubs';
 import { fetchDiscordGuilds, findVerifiedGuild } from '@/lib/auth/discord';
 import { extractDiscordIdentity, provisionIdentity } from '@/lib/auth/provision';
-import { deriveRoleGrants, type ClubRef } from '@/lib/auth/roles';
+import { deriveRoleGrants } from '@/lib/auth/roles';
 import { createServerSupabaseClient } from '@/lib/supabase';
 
 function redirectWithError(request: NextRequest, code: string): NextResponse {
@@ -54,11 +55,11 @@ export async function GET(request: NextRequest) {
     }
 
     const db = createTrustedClient();
-    const clubsResult = await db.from('clubs').select('id, tag').is('archived_at', null);
+    const clubsResult = await readActiveClubRefs(db);
     if (clubsResult.error !== null && clubsResult.error !== undefined) {
       throw new Error('Unable to read registered clubs');
     }
-    const clubs = (clubsResult.data ?? []) as ClubRef[];
+    const clubs = clubsResult.data ?? [];
 
     const identity = extractDiscordIdentity(session.user);
 

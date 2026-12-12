@@ -9,9 +9,10 @@ import {
   getGuildId,
   getOwnerRoleIds,
 } from './config';
+import { readActiveClubRefs } from './clubs';
 import { fetchDiscordGuilds, findVerifiedGuild } from './discord';
 import { refreshDiscordGrants } from './provision';
-import { deriveRoleGrants, type ClubRef, type RoleGrant } from './roles';
+import { deriveRoleGrants, type RoleGrant } from './roles';
 
 interface ProfileRow {
   id: string;
@@ -75,12 +76,12 @@ async function recheckDiscordGrants(input: {
   try {
     const [guilds, clubsResult] = await Promise.all([
       fetchDiscordGuilds(input.providerToken),
-      input.db.from('clubs').select('id, tag').is('archived_at', null),
+      readActiveClubRefs(input.db),
     ]);
     if (clubsResult.error !== null && clubsResult.error !== undefined) return [...input.rows];
 
     const guild = findVerifiedGuild(guilds, guildId);
-    const clubs = (clubsResult.data ?? []) as ClubRef[];
+    const clubs = clubsResult.data ?? [];
     const derived = guild === undefined
       ? []
       : deriveRoleGrants({

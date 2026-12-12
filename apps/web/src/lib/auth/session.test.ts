@@ -38,6 +38,14 @@ vi.mock('@brawlhub/database', () => {
       return this;
     }
 
+    order(): this {
+      return this;
+    }
+
+    range(): this {
+      return this;
+    }
+
     maybeSingle(): this {
       return this;
     }

@@ -127,6 +127,9 @@ const SNAPSHOT_COLUMNS = [
 // page. 100 pages covers 100k rows, far beyond the 90-day retention window.
 const SNAPSHOT_READ_PAGE_SIZE = 1000;
 const SNAPSHOT_READ_MAX_PAGES = 100;
+// Registered clubs are also a whole-table read; a busy bot can exceed the cap.
+const CLUB_READ_PAGE_SIZE = 1000;
+const CLUB_READ_MAX_PAGES = 1000;
 
 const MEMBERSHIP_COLUMNS =
   'player_id, role, valid_from, valid_to, player:players!club_memberships_player_id_fkey(tag, name, trophies)';
@@ -741,17 +744,32 @@ async function readClubs(
   db: DatabaseClient,
   guildId?: string | null,
 ): Promise<ClubRecord[]> {
-  let query = db
-    .from('clubs')
-    .select(CLUB_COLUMNS)
-    .is('archived_at', null)
-    .order('name', { ascending: true });
-  if (guildId !== undefined && guildId !== null && guildId.trim() !== '') {
-    query = query.eq('guild_id', guildId.trim());
+  const rows: unknown[] = [];
+  const seen = new Set<string>();
+  for (let page = 0; page < CLUB_READ_MAX_PAGES; page += 1) {
+    const from = page * CLUB_READ_PAGE_SIZE;
+    let query = db
+      .from('clubs')
+      .select(CLUB_COLUMNS)
+      .is('archived_at', null)
+      .order('name', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, from + CLUB_READ_PAGE_SIZE - 1);
+    if (guildId !== undefined && guildId !== null && guildId.trim() !== '') {
+      query = query.eq('guild_id', guildId.trim());
+    }
+    const { data, error } = await query;
+    requireOk(error, 'Read registered clubs');
+    const batch = data ?? [];
+    for (const value of batch) {
+      const id = asString(record(value)?.['id']);
+      if (id === null || seen.has(id)) continue;
+      seen.add(id);
+      rows.push(value);
+    }
+    if (batch.length < CLUB_READ_PAGE_SIZE) break;
   }
-  const { data, error } = await query;
-  requireOk(error, 'Read registered clubs');
-  return (data ?? [])
+  return rows
     .map((row: unknown) => parseClubRow(row))
     .filter((row): row is ClubRecord => row !== null);
 }

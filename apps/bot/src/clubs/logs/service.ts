@@ -32,6 +32,9 @@ const MAX_LOGS_PER_GUILD = 25;
 const MAX_EVENTS_PER_LOG = 20;
 /** Page size below PostgREST's max_rows (1000) for undelivered event scans. */
 const EVENT_SCAN_PAGE_SIZE = 500;
+// Guild discovery is a whole-table scan; one capped response would skip guilds.
+const GUILD_LOG_PAGE_SIZE = 1000;
+const MAX_GUILD_LOG_PAGES = 1000;
 const EVENT_KINDS: readonly ClubLogEventKind[] = ['membership', 'role', 'capacity'];
 /**
  * Pending digests are claimed with an invisible sentinel in the same ledger row.
@@ -506,12 +509,23 @@ export async function readClubLogGuildIds(
   options: ClubLogServiceOptions = {},
 ): Promise<string[]> {
   const db = dbFor(options);
-  const result = await db.from('guild_club_logs').select('guild_id');
-  requireOk(result.error, 'Read club log guilds');
-  const ids = (result.data ?? [])
-    .map((item) => asString(record(item)?.['guild_id']))
-    .filter((id): id is string => id !== null);
-  return [...new Set(ids)].sort((left, right) => left.localeCompare(right));
+  const ids = new Set<string>();
+  for (let page = 0; page < MAX_GUILD_LOG_PAGES; page += 1) {
+    const from = page * GUILD_LOG_PAGE_SIZE;
+    const result = await db
+      .from('guild_club_logs')
+      .select('guild_id')
+      .order('guild_id', { ascending: true })
+      .range(from, from + GUILD_LOG_PAGE_SIZE - 1);
+    requireOk(result.error, 'Read club log guilds');
+    const batch = result.data ?? [];
+    for (const item of batch) {
+      const guildId = asString(record(item)?.['guild_id']);
+      if (guildId !== null) ids.add(guildId);
+    }
+    if (batch.length < GUILD_LOG_PAGE_SIZE) break;
+  }
+  return [...ids].sort((left, right) => left.localeCompare(right));
 }
 
 /** Only ask the ledger about candidate keys actually seen in an event page. */

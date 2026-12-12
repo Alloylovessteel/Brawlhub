@@ -804,11 +804,26 @@ export async function getAuditLogs(limit = 50): Promise<QueryResult<AuditLogRow>
 
 export async function getGuildSettings(): Promise<QueryResult<GuildSettingsRow>> {
   const supabase = await createServerSupabaseClient();
-  const { data, error } = await supabase
-    .from('guild_settings')
-    .select('guild_id, announcement_channel_id, verified_role_id, updated_at')
-    .order('guild_id', { ascending: true });
-  return { rows: (data ?? []) as GuildSettingsRow[], count: data?.length ?? 0, error: errorText(error) };
+  const rows: GuildSettingsRow[] = [];
+  const seen = new Set<string>();
+  for (let page = 0; page < WEB_SCOPE_MAX_PAGES; page += 1) {
+    const from = page * WEB_SCOPE_PAGE_SIZE;
+    const { data, error } = await supabase
+      .from('guild_settings')
+      .select('guild_id, announcement_channel_id, verified_role_id, updated_at')
+      .order('guild_id', { ascending: true })
+      .range(from, from + WEB_SCOPE_PAGE_SIZE - 1);
+    const message = errorText(error);
+    if (message !== null) return emptyResult(message);
+    const batch = (data ?? []) as GuildSettingsRow[];
+    for (const row of batch) {
+      if (seen.has(row.guild_id)) continue;
+      seen.add(row.guild_id);
+      rows.push(row);
+    }
+    if (batch.length < WEB_SCOPE_PAGE_SIZE) break;
+  }
+  return { rows, count: rows.length, error: null };
 }
 
 /** Service-role reads: custom role tables are deliberately denied to browser clients. */
