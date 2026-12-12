@@ -66,7 +66,7 @@ function createDb(responder: (call: ResponderCall) => unknown) {
     let op = 'select';
     const payloads: unknown[] = [];
     const filters: Array<{ column: string; values: readonly unknown[] }> = [];
-    for (const method of ['select', 'eq', 'gt', 'in', 'update', 'insert', 'upsert', 'delete', 'limit', 'maybeSingle']) {
+    for (const method of ['select', 'eq', 'gt', 'in', 'order', 'update', 'insert', 'upsert', 'delete', 'limit', 'maybeSingle']) {
       builder[method] = (...args: unknown[]) => {
         if (['update', 'insert', 'upsert', 'delete', 'maybeSingle'].includes(method)) {
           op = method;
@@ -495,6 +495,31 @@ describe('runLiveBattlePoll', () => {
           (call.args[0] as { active?: boolean }).active === false,
       ),
     ).toBe(true);
+  });
+
+  it('pages active subscriptions past the REST row cap', async () => {
+    const rows = Array.from({ length: 1205 }, (_, index) => ({
+      ...ACTIVE_A,
+      id: `sub-${String(index).padStart(5, '0')}`,
+      player_id: `player-${index}`,
+      expires_at: '2026-11-22T11:00:00.000Z',
+    }));
+    const api = { getBattleLog: vi.fn(async () => []) } as unknown as BrawlStarsClient;
+    const cursors: unknown[] = [];
+    const { db } = createDb(({ table, op, filters }) => {
+      if (table === 'guild_live_subscriptions' && op === 'select') {
+        const after = filters.find((filter) => filter.column === 'id')?.values[0];
+        cursors.push(after);
+        const remaining = typeof after === 'string' ? rows.filter((row) => row.id > after) : rows;
+        return { data: remaining.slice(0, 500), error: null };
+      }
+      return { data: null, error: null };
+    });
+
+    const outcome = await runLiveBattlePoll({} as Client, { db: db as never, api, now: NOW });
+
+    expect(outcome.expiredSubscriptions).toBe(rows.length);
+    expect(cursors).toEqual([undefined, 'sub-00499', 'sub-00999']);
   });
 
   it('delivers from the official log even if a sync already advanced the shared cutoff', async () => {

@@ -28,6 +28,9 @@ const DEFAULT_POLL_INTERVAL_MS = 120_000;
 const MIN_POLL_INTERVAL_MS = 15_000;
 const MAX_POLL_INTERVAL_MS = 10 * 60_000;
 const PLAYER_CHUNK_SIZE = 100;
+/** Active subscriptions are paged by id so a REST row cap cannot hide guilds. */
+const SUBSCRIPTION_PAGE_SIZE = 500;
+const MAX_SUBSCRIPTION_PAGES = 1000;
 const MAX_ERROR_LENGTH = 1000;
 const MAX_ID_LENGTH = 64;
 const LEDGER_WRITE_ATTEMPTS = 2;
@@ -1017,17 +1020,35 @@ export async function runLiveBattlePoll(
     failedPlayers: 0,
   };
 
-  const { data: rawSubscriptions, error: subscriptionError } = await db
-    .from('guild_live_subscriptions')
-    .select(
-      'id, guild_id, channel_id, discord_user_id, profile_id, player_id, started_at, last_battle_seen_at, expires_at',
-    )
-    .eq('active', true)
-    .gt('expires_at', nowIso);
-
-  if (subscriptionError) {
-    logger.warn('Could not read active live subscriptions', { reason: subscriptionError.message });
-    return outcome;
+  const rawSubscriptions: SubscriptionRow[] = [];
+  const seenSubscriptions = new Set<string>();
+  let afterSubscriptionId: string | null = null;
+  for (let page = 0; page < MAX_SUBSCRIPTION_PAGES; page += 1) {
+    let query = db
+      .from('guild_live_subscriptions')
+      .select(
+        'id, guild_id, channel_id, discord_user_id, profile_id, player_id, started_at, last_battle_seen_at, expires_at',
+      )
+      .eq('active', true)
+      .gt('expires_at', nowIso)
+      .order('id', { ascending: true })
+      .limit(SUBSCRIPTION_PAGE_SIZE);
+    if (afterSubscriptionId !== null) query = query.gt('id', afterSubscriptionId);
+    const { data, error } = await query;
+    if (error) {
+      logger.warn('Could not read active live subscriptions', { reason: error.message });
+      return outcome;
+    }
+    const batch = (data ?? []) as SubscriptionRow[];
+    for (const row of batch) {
+      if (typeof row?.id !== 'string' || seenSubscriptions.has(row.id)) continue;
+      seenSubscriptions.add(row.id);
+      rawSubscriptions.push(row);
+    }
+    if (batch.length < SUBSCRIPTION_PAGE_SIZE) break;
+    const lastId = rawSubscriptions[rawSubscriptions.length - 1]?.id ?? null;
+    if (lastId === null || lastId === afterSubscriptionId) break;
+    afterSubscriptionId = lastId;
   }
 
   const groups = new Map<string, SubscriptionRow[]>();
