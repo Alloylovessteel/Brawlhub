@@ -116,6 +116,7 @@ function createFakeDb(tables: Tables, failingTables: readonly string[] = []) {
       orderBy: [] as Array<{ field: string; ascending: boolean }>,
       gt: null as { field: string; value: string } | null,
       limit: null as number | null,
+      range: null as { from: number; to: number } | null,
       maybeSingle: false,
     };
 
@@ -150,7 +151,9 @@ function createFakeDb(tables: Tables, failingTables: readonly string[] = []) {
           return 0;
         });
       }
-      if (state.limit !== null) result = result.slice(0, state.limit);
+      if (state.range !== null) {
+        result = result.slice(state.range.from, state.range.to + 1);
+      } else if (state.limit !== null) result = result.slice(0, state.limit);
       return {
         data: state.maybeSingle ? (result[0] ?? null) : result,
         error: null,
@@ -182,6 +185,10 @@ function createFakeDb(tables: Tables, failingTables: readonly string[] = []) {
       },
       limit: (value: number) => {
         state.limit = value;
+        return builder;
+      },
+      range: (from: number, to: number) => {
+        state.range = { from, to };
         return builder;
       },
       maybeSingle: () => {

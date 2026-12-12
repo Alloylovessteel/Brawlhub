@@ -136,6 +136,7 @@ function createFakeDb(initialTables: Tables) {
       orders: [] as Array<{ field: string; ascending: boolean }>,
       maybeSingle: false,
       limit: null as number | null,
+      range: null as { from: number; to: number } | null,
     };
 
     async function execute(): Promise<{ data: unknown; error: { message: string } | null }> {
@@ -160,7 +161,9 @@ function createFakeDb(initialTables: Tables) {
           return order.ascending ? left.localeCompare(right) : right.localeCompare(left);
         });
       }
-      if (state.limit !== null) rows = rows.slice(0, state.limit);
+      if (state.range !== null) {
+        rows = rows.slice(state.range.from, state.range.to + 1);
+      } else if (state.limit !== null) rows = rows.slice(0, state.limit);
       return { data: state.maybeSingle ? (rows[0] ?? null) : rows, error: null };
     }
 
@@ -192,6 +195,10 @@ function createFakeDb(initialTables: Tables) {
       },
       limit: (value: number) => {
         state.limit = value;
+        return builder;
+      },
+      range: (from: number, to: number) => {
+        state.range = { from, to };
         return builder;
       },
       maybeSingle: () => {
