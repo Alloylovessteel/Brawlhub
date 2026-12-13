@@ -13,7 +13,6 @@ import {
 } from './me-components.js';
 import { handleMeImage } from './me-image.js';
 import { ME_IMAGE_MODE_CHOICES } from './me-image-modes.js';
-import { handleMeLive, handleMeLiveStop } from './me-live.js';
 import { handleMeChart } from './me-chart.js';
 import { meTagErrorMessage, resolveMeTag } from './me-utils.js';
 import { CHART_OPTIONS, isChartOption, type ChartOption } from '../images/chart-render.js';
@@ -67,18 +66,6 @@ export const meCommandData = new SlashCommandBuilder()
     });
     return subcommand;
   })
-  .addSubcommand((subcommand) =>
-    addTagOption(
-      subcommand
-        .setName('live')
-        .setDescription('Opt in to live battle updates for a player in this channel'),
-    ),
-  )
-  .addSubcommand((subcommand) =>
-    subcommand
-      .setName('live-stop')
-      .setDescription('Stop your live battle updates in this channel'),
-  )
   .addSubcommand((subcommand) => {
     subcommand.setName('chart').setDescription('Post a stored-data chart as a PNG');
     subcommand.addStringOption((option) => {
@@ -104,14 +91,6 @@ export async function handleMe(interaction: ChatInputCommandInteraction): Promis
 
   if (subcommand === 'image') {
     await handleMeImage(interaction);
-    return;
-  }
-  if (subcommand === 'live') {
-    await handleMeLive(interaction);
-    return;
-  }
-  if (subcommand === 'live-stop') {
-    await handleMeLiveStop(interaction);
     return;
   }
   if (subcommand === 'chart') {

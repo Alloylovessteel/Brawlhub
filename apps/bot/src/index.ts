@@ -41,10 +41,6 @@ import {
   setRoleAutomationClient,
 } from './role-automation/index.js';
 import { startVerificationAutoCheckSchedule } from './verification/auto-check.js';
-import {
-  startLiveBattleSchedule,
-  stopLiveBattleSchedule,
-} from './live/service.js';
 
 const logger = createLogger('bot');
 
@@ -515,7 +511,6 @@ client.once('clientReady', async () => {
     ['battle retention schedule', () => {
       stopRetentionSchedule = startBattleRawRetentionSchedule();
     }],
-    ['live battle schedule', () => startLiveBattleSchedule(client)],
     ['auto role schedule', () => startAutoRoleSchedule()],
     ['verification auto-check schedule', () => {
       stopVerificationAutoCheckSchedule = startVerificationAutoCheckSchedule(client);
@@ -541,7 +536,6 @@ async function shutdown(signal: string): Promise<void> {
   stopClubLogsSchedule?.();
   stopReportsSchedule?.();
   stopRetentionSchedule?.();
-  stopLiveBattleSchedule();
   stopAutoRoleSchedule();
   stopVerificationAutoCheckSchedule?.();
 

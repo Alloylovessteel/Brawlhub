@@ -35,10 +35,6 @@ const mocks = vi.hoisted(() => ({
   verification: {
     findVerifiedPlayerForDiscordUser: vi.fn(),
   },
-  meLive: {
-    handleMeLive: vi.fn(),
-    handleMeLiveStop: vi.fn(),
-  },
   meChart: {
     handleMeChart: vi.fn(),
   },
@@ -59,7 +55,6 @@ vi.mock('../metadata/assets', () => ({
   resolveBrawlerPortraitUrl: mocks.resolveBrawlerPortraitUrl,
 }));
 vi.mock('../verification/index', () => mocks.verification);
-vi.mock('./me-live.js', () => mocks.meLive);
 vi.mock('./me-chart.js', () => mocks.meChart);
 vi.mock('./me-image.js', () => mocks.meImage);
 vi.mock('../players/brawltools-enrichment.js', () => mocks.brawltools);
@@ -267,8 +262,6 @@ beforeEach(() => {
   mocks.resolvePlayerIconUrl.mockReset().mockResolvedValue(null);
   mocks.resolveBrawlerPortraitUrl.mockReset().mockResolvedValue(null);
   mocks.verification.findVerifiedPlayerForDiscordUser.mockReset().mockResolvedValue({ tag: '2C0Y' });
-  mocks.meLive.handleMeLive.mockReset();
-  mocks.meLive.handleMeLiveStop.mockReset();
   mocks.meChart.handleMeChart.mockReset();
   mocks.meImage.handleMeImage.mockReset();
   mocks.meImage.buildMeImageReply.mockReset().mockResolvedValue({
@@ -295,8 +288,6 @@ describe('/me command', () => {
     expect(json.options?.map((option: any) => option.name)).toEqual([
       'profile',
       'image',
-      'live',
-      'live-stop',
       'chart',
     ]);
     const optionsBySubcommand = new Map(
@@ -307,8 +298,6 @@ describe('/me command', () => {
     );
     expect(optionsBySubcommand.get('profile')).toEqual(['tag']);
     expect(optionsBySubcommand.get('image')).toEqual(['tag', 'mode']);
-    expect(optionsBySubcommand.get('live')).toEqual(['tag']);
-    expect(optionsBySubcommand.get('live-stop')).toEqual([]);
     expect(optionsBySubcommand.get('chart')).toEqual(['option', 'tag', 'period']);
 
     const imageOption = (json.options ?? []).find((option: any) => option.name === 'image');
@@ -328,15 +317,7 @@ describe('/me command', () => {
     ]);
   });
 
-  it('dispatches live, live-stop and chart subcommands without new anchors', async () => {
-    const live = chatInteraction({ __subcommand: 'live' });
-    await handleMe(live);
-    expect(mocks.meLive.handleMeLive).toHaveBeenCalledWith(live);
-
-    const stop = chatInteraction({ __subcommand: 'live-stop' });
-    await handleMe(stop);
-    expect(mocks.meLive.handleMeLiveStop).toHaveBeenCalledWith(stop);
-
+  it('dispatches the chart subcommand without new anchors', async () => {
     const chart = chatInteraction({ __subcommand: 'chart', option: 'activity' });
     await handleMe(chart);
     expect(mocks.meChart.handleMeChart).toHaveBeenCalledWith(chart, 'activity');
