@@ -27,7 +27,7 @@ describe('hasPermission', () => {
     expect(hasPermission('admin', 'audit:read')).toBe(false);
 
     expect(hasPermission('staff', 'members:verify')).toBe(true);
-    expect(hasPermission('staff', 'competitions:manage')).toBe(true);
+    expect(hasPermission('staff', 'notifications:send')).toBe(true);
     expect(hasPermission('staff', 'staff:manage')).toBe(false);
     expect(hasPermission('staff', 'blacklists:manage')).toBe(false);
 

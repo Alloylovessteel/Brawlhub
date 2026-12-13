@@ -111,7 +111,7 @@ beforeEach(() => {
 describe('command registration', () => {
   it('registers the consolidated Option 3 anchors', () => {
     const names = commands.map((command) => command.data.name);
-    for (const anchor of ['clubs', 'me', 'player', 'members', 'verify', 'fn', 'settings', 'competition', 'help']) {
+    for (const anchor of ['clubs', 'me', 'player', 'members', 'verify', 'fn', 'settings', 'help']) {
       expect(names).toContain(anchor);
     }
     for (const retired of [
@@ -149,6 +149,7 @@ describe('command registration', () => {
       'auto',
       'update',
       'club-roles',
+      'competition',
     ]) {
       expect(names).not.toContain(retired);
     }
@@ -184,7 +185,6 @@ describe('/help', () => {
       'Club',
       'Player',
       'Player insights',
-      'Competition',
       'Membership',
       'Verification',
       'Roles and automation',
@@ -200,7 +200,7 @@ describe('/help', () => {
   });
 
   it('paginates category embeds within Discord limits', () => {
-    for (let page = 1; page <= 5; page += 1) {
+    for (let page = 1; page <= 4; page += 1) {
       const paged = paginate(HELP_CATEGORIES, page, 2);
       const embed = buildHelpPageEmbed(paged).toJSON();
       expect(embed.fields?.length ?? 0).toBeGreaterThan(0);
@@ -216,7 +216,7 @@ describe('/help', () => {
     const embed = buildHelpPageEmbed(paged).toJSON();
     const fields = embed.fields ?? [];
 
-    expect(embed.description).toContain('Page 1 of 5');
+    expect(embed.description).toContain('Page 1 of 4');
     expect(fields[0]?.name).toBe('How to read this list');
 
     const club = fields.find((field) => field.name.includes('Club'));
@@ -246,7 +246,7 @@ describe('/help', () => {
     expect(interaction.deferUpdate).toHaveBeenCalledOnce();
     expect(edit.content).toBeNull();
     expect(edit.embeds).toHaveLength(1);
-    expect(edit.embeds[0].data.description).toContain('Page 2 of 5');
+    expect(edit.embeds[0].data.description).toContain('Page 2 of 4');
     const customIds = edit.components[0].components.map(
       (component: any) => component.data.custom_id,
     );

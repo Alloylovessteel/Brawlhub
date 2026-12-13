@@ -17,7 +17,6 @@ import { handlePlayerBattlesComponent } from '../player-battles';
 import { handleBrawlersComponent } from '../brawlers';
 import { handlePlayerClubsComponent } from '../player-clubs';
 import { handleLeaderboardComponent } from '../leaderboard';
-import { handleCompetitionComponent } from '../competition';
 import { handleMembersComponent } from '../members';
 import {
   handleUnverifyAllComponent,
@@ -65,7 +64,6 @@ const ACTIVE_COMMANDS = [
   'verify',
   'fn',
   'settings',
-  'competition',
   'help',
 ] as const;
 
@@ -208,7 +206,6 @@ describe('Option 3 legacy component contract', () => {
       'brawlers',
       'player-clubs',
       'leaderboard',
-      'competition',
       'members',
       'unverify-one',
       'unverify-all',
@@ -249,7 +246,6 @@ describe('Option 3 legacy component contract', () => {
       brawlers: handleBrawlersComponent,
       'player-clubs': handlePlayerClubsComponent,
       leaderboard: handleLeaderboardComponent,
-      competition: handleCompetitionComponent,
       members: handleMembersComponent,
       'unverify-one': handleUnverifyOneComponent,
       'unverify-all': handleUnverifyAllComponent,

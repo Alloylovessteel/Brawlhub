@@ -62,10 +62,6 @@ export interface SnapshotRetentionResult {
 /**
  * Delete snapshot rows outside the retention window. Snapshots are only needed
  * for bounded history windows, so old rows are pure storage/egress cost.
- *
- * The RPC keeps snapshots referenced by append-only competition evidence: a
- * client-side delete would null `verified_snapshot_id` and then violate
- * `competition_submissions_verification_check`, aborting the whole run.
  */
 export async function deleteOldSnapshots(now: Date = new Date()): Promise<SnapshotRetentionResult> {
   const cutoff = snapshotCutoff(now);

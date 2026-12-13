@@ -12,7 +12,6 @@ const CATEGORY_ICONS: Readonly<Record<string, string>> = {
   Player: '👤',
   Leaderboard: '🏆',
   'Game data': '🎮',
-  Competition: '⚔️',
   Membership: '🤝',
   'Staff and moderation': '🛡️',
   Administration: '⚙️',
@@ -49,7 +48,6 @@ function friendlyPermission(text: string): string {
   return text
     .replace('clubs:write', 'club management')
     .replace('members:verify', 'member verification staff')
-    .replace('competitions:manage', 'competition management')
     .replace('staff:manage', 'staff management')
     .replace('sync:run', 'sync staff')
     .replace('audit:read', 'audit access');

@@ -15,7 +15,6 @@ import { handlePlayerBattlesComponent } from '../player-battles.js';
 import { handleBrawlersComponent } from '../brawlers.js';
 import { handlePlayerClubsComponent } from '../player-clubs.js';
 import { handleLeaderboardComponent } from '../leaderboard.js';
-import { handleCompetitionComponent } from '../competition.js';
 import { handleMembersComponent } from '../members.js';
 import {
   handleUnverifyOneComponent,
@@ -107,7 +106,6 @@ export const COMPONENT_HANDLERS: ComponentHandlers = {
   brawlers: handleBrawlersComponent,
   'player-clubs': handlePlayerClubsComponent,
   leaderboard: handleLeaderboardComponent,
-  competition: handleCompetitionComponent,
   members: handleMembersComponent,
   'unverify-one': handleUnverifyOneComponent,
   'unverify-all': handleUnverifyAllComponent,

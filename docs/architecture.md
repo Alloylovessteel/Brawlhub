@@ -25,7 +25,7 @@ Only `NEXT_PUBLIC_*` variables may reach the browser. The service-role key, dire
 ## User-scoped Supabase access: RLS vs service role
 
 - **RLS is enabled on every table.** Public tables have an explicit `SELECT ... USING (true)` policy; private tables have policies keyed on `auth.uid()` resolved through club-scoped roles.
-- **Authorization uses `user_roles`.** Rows carry `scope` (`global` or `club`), `club_id`, and `role` (`owner`, `admin`, `staff`, `member`). Because `user_roles` is intentionally invisible to clients, policies call `SECURITY DEFINER` helpers — `is_global_staff(auth.uid())`, `has_club_access(auth.uid(), club_id)`, and `has_competition_access(...)` — which read roles on the caller's behalf.
+- **Authorization uses `user_roles`.** Rows carry `scope` (`global` or `club`), `club_id`, and `role` (`owner`, `admin`, `staff`, `member`). Because `user_roles` is intentionally invisible to clients, policies call `SECURITY DEFINER` helpers — `is_global_staff(auth.uid())` and `has_club_access(auth.uid(), club_id)` — which read roles on the caller's behalf.
 - **Read-only for clients.** There are no `INSERT`/`UPDATE`/`DELETE` policies for `anon` or `authenticated` anywhere. All writes are performed by the trusted service role, which bypasses RLS.
 - **Service-role access is narrowly held.** The service-role key is used only by trusted jobs: applying migrations, running sync, and maintaining derived data. It is loaded from server-only environment variables and never bundled into the web client.
 - **No `SESSION_SECRET`.** Sessions are issued and managed by Supabase Auth; there is no app-managed session encryption or token store.
@@ -35,7 +35,7 @@ Only `NEXT_PUBLIC_*` variables may reach the browser. The service-role key, dire
 | Classification | Tables | Access |
 | --- | --- | --- |
 | Public | `clubs`, `players` | Anonymous and authenticated `SELECT` via RLS policy. |
-| Private, user-scoped | `profiles` (own row / global staff), `club_private`, `club_memberships`, `guild_settings`, `staff_members`, `competitions`, `competition_entries`, `blacklists`, `audit_logs` | Authenticated `SELECT` subject to RLS policies using the helpers above. |
+| Private, user-scoped | `profiles` (own row / global staff), `club_private`, `club_memberships`, `guild_settings`, `staff_members`, `blacklists`, `audit_logs` | Authenticated `SELECT` subject to RLS policies using the helpers above. |
 | Service-role only | `sync_runs`, `membership_events`, `club_snapshots`, `player_snapshots`, `notifications`, `user_roles`, `discord_users` | No client policies or grants; trusted jobs only. |
 
 Nothing is public by accident: a table becomes readable only through a deliberate policy and grant. Future changes may add narrowly scoped `SELECT` policies for some service-role-only tables (for example club-scoped membership events), but never for tokens or unrestricted history.

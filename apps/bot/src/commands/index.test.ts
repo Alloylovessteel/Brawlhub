@@ -102,7 +102,7 @@ function chatInteraction(commandName: string): Interaction {
 }
 
 describe('command registry', () => {
-  it('registers the 9 Option 3 anchors in order', () => {
+  it('registers the 8 Option 3 anchors in order', () => {
     expect(commands.map((command) => command.data.name)).toEqual([
       'clubs',
       'me',
@@ -111,7 +111,6 @@ describe('command registry', () => {
       'verify',
       'fn',
       'settings',
-      'competition',
       'help',
     ]);
   });
@@ -148,10 +147,7 @@ describe('command registry', () => {
     }
   });
 
-  it('keeps handlers for the standalone command and every registered anchor', () => {
-    expect(commands.find((command) => command.data.name === 'competition')?.autocomplete).toBeTypeOf(
-      'function',
-    );
+  it('keeps a component handler for every registered anchor', () => {
     for (const command of commands) {
       expect(command.handleComponent, command.data.name).toBeTypeOf('function');
     }

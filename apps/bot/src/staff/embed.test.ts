@@ -12,7 +12,6 @@ const PERMISSIONS: readonly Permission[] = [
   'sync:run',
   'members:verify',
   'staff:manage',
-  'competitions:manage',
   'blacklists:manage',
   'audit:read',
   'notifications:send',

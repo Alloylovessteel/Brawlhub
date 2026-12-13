@@ -256,7 +256,7 @@ describe('/staff command handlers', () => {
   });
 
   it('ignores buttons that are not staff pagination', async () => {
-    const button = buttonInteraction('competition:page:2');
+    const button = buttonInteraction('leaderboard:page:2');
 
     await handleStaffComponent(button);
 

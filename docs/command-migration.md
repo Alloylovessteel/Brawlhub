@@ -1,6 +1,6 @@
 # Discord slash-command migration
 
-BrawlHub now registers **9 top-level slash commands** instead of **42**: `/clubs`, `/me`, `/player`, `/members`, `/verify`, `/fn`, `/settings`, `/competition` and `/help`. The change affects the Discord slash-command picker only. The underlying features, permissions, data sources and message components are unchanged.
+BrawlHub now registers **8 top-level slash commands** instead of **42**: `/clubs`, `/me`, `/player`, `/members`, `/verify`, `/fn`, `/settings` and `/help`. The change affects the Discord slash-command picker only. The underlying features, permissions, data sources and message components are unchanged.
 
 ## What members need to know
 
@@ -16,7 +16,7 @@ BrawlHub now registers **9 top-level slash commands** instead of **42**: `/clubs
 - Sync and verification completion notices are posted as mention-safe embeds to the guild’s configured announcement or verification channel.
 - Blacklist commands remain disabled and unregistered.
 
-## Current 9 commands and the retired names they replace
+## Current 8 commands and the retired names they replace
 
 | Current command | Retired top-level command(s) now found here |
 | --- | --- |
@@ -27,7 +27,6 @@ BrawlHub now registers **9 top-level slash commands** instead of **42**: `/clubs
 | `/verify` | `/verify`, `/account verify`, `/unverify-one`, `/unverify-all`, `/delete-me`, `/tag-set` → `/verify links set` |
 | `/fn` | `/fn`, `/club-roles` → `/fn club-roles view|setup|set|clear|refresh|me` |
 | `/settings` | `/settings`, `/sync`, `/inactivity`, `/audit`, `/auto` → `/settings automation setup`, `/update` → `/settings refresh-roles` |
-| `/competition` | `/competition` (unchanged) |
 | `/help` | `/help`, `/info`, `/ping`, `/staff` → `/help staff overview|list` |
 
 ## Detailed replacement paths

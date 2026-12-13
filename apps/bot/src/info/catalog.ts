@@ -55,18 +55,6 @@ export const HELP_CATEGORIES: readonly HelpCategory[] = [
     ],
   },
   {
-    name: 'Competition',
-    entries: [
-      {
-        name: 'competition',
-        usage: '/competition list',
-        description:
-          'Create, join, submit to and review competitions. Create/end require the competition schema and management permission.',
-        permission: 'competitions:manage for create and end',
-      },
-    ],
-  },
-  {
     name: 'Membership',
     entries: [
       {

@@ -60,12 +60,6 @@ import {
 } from './option3/settings-anchor.js';
 import { resolveLegacyComponentCommand } from './option3/component-router.js';
 import {
-  handleCompetition,
-  handleCompetitionAutocomplete,
-  handleCompetitionComponent,
-  competitionCommandData,
-} from './competition.js';
-import {
   blacklistCommandData,
   handleBlacklist,
   handleBlacklistAutocomplete,
@@ -135,12 +129,6 @@ export const commands: readonly CommandDefinition[] = [
     handle: handleSettingsAnchor,
     handleComponent: handleSettingsAnchorComponent,
     handleModal: handleSettingsAnchorModal,
-  },
-  {
-    data: competitionCommandData,
-    handle: handleCompetition,
-    autocomplete: handleCompetitionAutocomplete,
-    handleComponent: handleCompetitionComponent,
   },
   {
     data: helpAnchorData,

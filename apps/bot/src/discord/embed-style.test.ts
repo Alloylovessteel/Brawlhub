@@ -11,7 +11,6 @@ describe('embed palette', () => {
       danger: 0xed_4245,
       player: 0x9b59_b6,
       leaderboard: 0xf1c4_0f,
-      competition: 0xe67e_22,
       report: 0x3498_db,
     });
     expect(new Set(Object.values(EMBED_COLORS)).size).toBeGreaterThan(4);

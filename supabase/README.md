@@ -75,7 +75,7 @@ chat or the Supabase SQL editor manually when needed.
 - **User-scoped reads:** `profiles` is readable by the owner, plus global staff
   (`owner`/`admin`/`staff`) via `user_roles`.
 - **Club-scoped reads:** `club_private`, `club_memberships`, `guild_settings`,
-  `staff_members`, `competitions` and `competition_entries` are readable by
+  `staff_members` are readable by
   authenticated users with a global staff role or a matching club-scoped role.
   `blacklists` and `audit_logs` are global-staff only. The checks are enforced
   with `SECURITY DEFINER` helpers so clients do not need direct access to `user_roles`.

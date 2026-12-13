@@ -190,7 +190,7 @@ export const settingsCommandData = new SlashCommandBuilder()
           .addChoices(
             { name: 'Owner (full access)', value: 'owner' },
             { name: 'Admin (manage, no audit/staff grant)', value: 'admin' },
-            { name: 'Staff (verify, competitions, notify)', value: 'staff' },
+            { name: 'Staff (verify, notify)', value: 'staff' },
             { name: 'Member (read-only)', value: 'member' },
           ),
       ),
@@ -1627,7 +1627,7 @@ async function handleSetupInteraction(interaction: CommandComponentInteraction):
       .addOptions(
         { label: 'Owner (full access)', value: 'owner', description: 'Full BrawlHub permissions in this server' },
         { label: 'Admin', value: 'admin', description: 'Manage clubs/sync/settings (no audit/staff grant)' },
-        { label: 'Staff', value: 'staff', description: 'Verify members, competitions, notifications' },
+        { label: 'Staff', value: 'staff', description: 'Verify members, notifications' },
         { label: 'Member', value: 'member', description: 'Read-only BrawlHub access' },
       );
     const back = new ButtonBuilder().setCustomId(setupCustomId(parsed.nonce, 'roles_back')).setLabel('Back').setStyle(ButtonStyle.Secondary);

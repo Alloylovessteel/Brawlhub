@@ -60,7 +60,6 @@ const LEGACY_CUSTOM_IDS: readonly {
   { customId: `brawlers:back:${NONCE}`, prefix: 'brawlers', anchor: 'me' },
   { customId: `leaderboard:page:2`, prefix: 'leaderboard', anchor: 'clubs' },
   { customId: `events:page:2:active`, prefix: 'events', anchor: 'clubs' },
-  { customId: `competition:page:2:open`, prefix: 'competition', anchor: 'competition' },
   { customId: `members:page:2:#8Q0L2G2`, prefix: 'members', anchor: 'members' },
   { customId: `unverify-one:confirm:${NONCE}`, prefix: 'unverify-one', anchor: 'verify' },
   { customId: `unverify-all:cancel:${NONCE}`, prefix: 'unverify-all', anchor: 'verify' },

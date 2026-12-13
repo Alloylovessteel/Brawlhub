@@ -12,7 +12,6 @@ export type Permission =
   | 'sync:run'
   | 'members:verify'
   | 'staff:manage'
-  | 'competitions:manage'
   | 'blacklists:manage'
   | 'audit:read'
   | 'notifications:send';
@@ -25,7 +24,6 @@ export const ALL_PERMISSIONS = [
   'sync:run',
   'members:verify',
   'staff:manage',
-  'competitions:manage',
   'blacklists:manage',
   'audit:read',
   'notifications:send',
@@ -56,7 +54,6 @@ const ownerPermissions: readonly Permission[] = [
   'sync:run',
   'members:verify',
   'staff:manage',
-  'competitions:manage',
   'blacklists:manage',
   'audit:read',
   'notifications:send',
@@ -70,7 +67,6 @@ const staffPermissions: readonly Permission[] = [
   'clubs:read',
   'players:read',
   'members:verify',
-  'competitions:manage',
   'notifications:send',
 ];
 
