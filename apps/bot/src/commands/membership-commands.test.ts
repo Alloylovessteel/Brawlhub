@@ -10,9 +10,7 @@ const mocks = vi.hoisted(() => ({
     token: undefined,
     clientId: undefined,
     guildId: 'guild-1',
-    callbackUrl: undefined,
     logLevel: undefined,
-    appUrl: undefined as string | undefined,
     emojis: {
       trophies: undefined,
       trophyRange: undefined,
@@ -239,7 +237,6 @@ beforeEach(() => {
     discordUserId: ACTOR_DISCORD_ID,
     globalRole: 'staff',
   });
-  mocks.config.appUrl = undefined;
 });
 
 describe('/members roster command', () => {

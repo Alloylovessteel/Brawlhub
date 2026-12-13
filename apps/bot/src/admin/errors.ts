@@ -1,5 +1,4 @@
 import { MessageFlags } from 'discord.js';
-import { getBotConfig } from '../config';
 import { ConfirmationError } from '../discord/confirmations';
 import { isIgnorableInteractionError, type RepliableInteraction } from '../discord/errors.js';
 import { StaffServiceError } from '../staff/service';
@@ -34,14 +33,7 @@ export async function replyAdminError(
     error instanceof ConfirmationError ||
     error instanceof StaffServiceError
   ) {
-    let message = error.message;
-    if (error instanceof StaffServiceError && error.code === 'profile_not_linked') {
-      const appUrl = getBotConfig().appUrl;
-      if (appUrl !== undefined && !message.includes(appUrl)) {
-        message = `${message} ${appUrl}`.trim();
-      }
-    }
-    await reply(interaction, message);
+    await reply(interaction, error.message);
     return;
   }
   throw error;

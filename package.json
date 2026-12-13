@@ -11,11 +11,8 @@
     "packages/*"
   ],
   "scripts": {
-    "dev": "concurrently -n web,bot -c cyan,magenta \"npm:dev:web\" \"npm:dev:bot\"",
-    "dev:web": "npm run dev --workspace @brawlhub/web",
+    "dev": "npm run dev:bot",
     "dev:bot": "npm run dev --workspace @brawlhub/bot",
-    "build": "npm run build --workspace @brawlhub/web",
-    "start": "npm run start --workspace @brawlhub/web",
     "bot:start": "npm run start --workspace @brawlhub/bot",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
@@ -27,15 +24,11 @@
     "sync:run": "tsx scripts/sync.ts",
     "clubs:register": "tsx scripts/register-clubs.ts",
     "phase2:inspect": "node scripts/phase2-inspect.mjs",
-    "verify:secrets": "node scripts/verify-no-secrets.mjs",
-    "verify:rls": "node scripts/verify-rls.mjs",
-    "verify:security": "npm run verify:secrets && npm run verify:rls",
-    "typecheck:web": "tsc --noEmit -p apps/web/tsconfig.json"
+    "verify:rls": "node scripts/verify-rls.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
     "@types/pg": "^8.11.11",
-    "concurrently": "^9.1.2",
     "pg": "^8.16.0",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",

@@ -11,7 +11,6 @@ const mocks = vi.hoisted(() => ({
     token: undefined,
     clientId: undefined,
     guildId: 'guild-1',
-    callbackUrl: undefined,
     logLevel: undefined,
     emojis: {
       trophies: undefined,

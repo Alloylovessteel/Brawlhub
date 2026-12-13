@@ -6,8 +6,7 @@ define the BrawlHub database.
 ## Layout
 
 - `config.toml` — minimal Supabase local dev config (API `54321`, DB `54322`, Studio `54323`).
-  The Discord provider is enabled with values resolved from `DISCORD_CLIENT_ID` and
-  `DISCORD_CLIENT_SECRET` environment variables; no secrets are committed.
+  BrawlHub runs as a Discord bot, so no Supabase Auth sign-in provider is configured.
 - `migrations/0001_initial_schema.sql` — initial schema, indexes, triggers, RLS policies and grants.
 
 ## Applying migrations

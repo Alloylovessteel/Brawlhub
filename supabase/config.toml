@@ -24,20 +24,12 @@ port = 54324
 
 [auth]
 enabled = true
-site_url = "http://localhost:3000"
-additional_redirect_urls = ["http://localhost:3000/api/auth/callback"]
+site_url = "http://localhost:54321"
 jwt_expiry = 3600
-enable_signup = true
 
 [auth.email]
-enable_signup = true
+enable_signup = false
 enable_confirmations = false
 
-# Discord provider is enabled for local development. The real client id and
-# secret come from the environment (see .env.example); the values below are
-# placeholders resolved by the Supabase CLI via env() substitution.
-[auth.external.discord]
-enabled = true
-client_id = "env(DISCORD_CLIENT_ID)"
-secret = "env(DISCORD_CLIENT_SECRET)"
-redirect_uri = "http://localhost:54321/auth/v1/callback"
+# BrawlHub runs as a Discord bot and does not use Supabase Auth sign-in.
+# Discord OAuth is intentionally not configured.

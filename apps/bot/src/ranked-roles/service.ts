@@ -1,4 +1,4 @@
-import { mdBold, mdLabelLines, mdList, mdParagraphs, mdSection } from '../discord/embed-format';
+import { mdBold, mdList, mdParagraphs, mdSection } from '../discord/embed-format';
 import { EMBED_COLORS } from '../discord/embed-style';
 import { createTrustedClient } from '@brawlhub/database';
 import { createLogger } from '@brawlhub/logging';
@@ -16,8 +16,7 @@ import { recordAdminAudit, updateGuildSettings, AdminServiceError } from '../adm
 import type { AdminActor } from '../admin/types.js';
 import { parseRankedRank } from '../clubs/calculate.js';
 import { asString, record, requireOk } from '../clubs/service.js';
-import { getBotConfig } from '../config.js';
-import { listGuildVerifiedLinks } from '../verification/service.js';
+import { getBotConfig } from '../config.js';import { listGuildVerifiedLinks } from '../verification/service.js';
 
 const logger = createLogger('bot');
 const SNOWFLAKE_PATTERN = /^\d{17,20}$/;
@@ -278,7 +277,6 @@ export function buildVerificationMessage(guildId: string): {
   readonly components: readonly ActionRowBuilder<ButtonBuilder>[];
   readonly allowedMentions: { readonly parse: readonly [] };
 } {
-  const appUrl = getBotConfig().appUrl;
   const sections = [
     mdSection(
       'Steps',
@@ -297,9 +295,6 @@ export function buildVerificationMessage(guildId: string): {
       ]),
     ),
   ];
-  if (appUrl !== undefined) {
-    sections.push(mdSection('Links', mdLabelLines([`BrawlHub website: ${appUrl}`])));
-  }
 
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR)

@@ -416,9 +416,6 @@ if (token === undefined) {
   if (config.guildId === undefined) {
     missing.push('DISCORD_GUILD_ID');
   }
-  if (config.callbackUrl === undefined) {
-    missing.push('DISCORD_CALLBACK_URL');
-  }
   if (config.logLevel === undefined) {
     missing.push('LOG_LEVEL');
   }

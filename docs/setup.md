@@ -1,6 +1,6 @@
 ﻿# Setup
 
-> **Foundation note:** the foundation is in place â€” migration runner, initial RLS schema, web skeleton with a health endpoint, bot skeleton with a `ping` command, and the `shared` / `database` / `logging` packages. The dashboard, Brawl Stars client, sync engine, and Discord auth commands build on that foundation.
+> **Note:** this repository contains the BrawlHub Discord bot, the official-API sync engine and the Supabase schema. There is no web app.
 
 ## Prerequisites
 
@@ -11,7 +11,7 @@
 
 ## Environment variables
 
-Copy the template and fill in real values â€” never commit `.env`:
+Copy the template and fill in real values — never commit `.env`:
 
 ```sh
 # Windows (PowerShell)
@@ -26,43 +26,39 @@ Variables (from `.env.example`):
 | Group | Variable | Purpose |
 | --- | --- | --- |
 | App | `NODE_ENV` | `development` locally, `production` in deployment. |
-| App | `NEXT_PUBLIC_APP_URL` | Public app URL (the only variable group exposed to the browser). |
 | App | `LOG_LEVEL` | Logging level (e.g. `info`). |
 | Supabase | `SUPABASE_URL` | Project URL. |
-| Supabase | `SUPABASE_ANON_KEY` | Browser key; subject to RLS. |
+| Supabase | `SUPABASE_ANON_KEY` | Public key; subject to RLS. |
 | Supabase | `SUPABASE_SERVICE_ROLE_KEY` | Server-only key; bypasses RLS, trusted jobs only. |
 | Supabase | `DATABASE_URL` | Direct Postgres connection used by `npm run db:migrate`. |
 | Brawl Stars | `BRAWL_STARS_API_KEY` | Official developer key, sent as `Authorization: Bearer <key>`; no token endpoint or caching. This remains the top-priority source for verification, sync and stats. |
 | BrawlTools | `BRAWLTOOLS_API_KEY` | Optional, separate key sent only as `X-API-Key`; never combine it with `BRAWL_STARS_API_KEY` or log it. |
 | BrawlTools | `BRAWLTOOLS_BASE_URL` | Optional API base URL override (default `https://api.brawltools.net`). |
 | BrawlTools | `BRAWLTOOLS_CDN_BASE_URL` | Optional secondary static-asset CDN base URL (default `https://cdn.brawltools.net`). |
-| BrawlTools | `BRAWLTOOLS_TIMEOUT_MS` | Optional per-request timeout in ms (default `8000`, clamped to `1`â€“`60000`). |
-| BrawlTools | `BRAWLTOOLS_IMAGE_CACHE_TTL_MS` | Optional in-process cache TTL for successful images in ms (default `120000`, clamped to `0`â€“`600000`; `0` disables). |
-| BrawlTools | `BRAWLTOOLS_REFRESH_MINUTES` | Minimum minutes between **successful** BrawlTools lookups for one club's live trophy digest (default `240`, clamped to `1`â€“`1440`). Official sync and stored snapshots keep running every `SYNC_INTERVAL_MINUTES`; this only throttles optional gap-fill for rows the local history cannot prove. Persisted in `brawltools_refresh_markers` (migration `0068`). Completed daily/weekly/season digests still enrich once per window. |
-| BrawlTools | `BRAWLTOOLS_RETRY_MINUTES` | Minimum minutes before retrying a failed or rate-limited live-digest lookup (default `15`, clamped to `1`â€“`1440`). A transient failure no longer costs the full 4h success cooldown. |
+| BrawlTools | `BRAWLTOOLS_TIMEOUT_MS` | Optional per-request timeout in ms (default `8000`, clamped to `1`–`60000`). |
+| BrawlTools | `BRAWLTOOLS_IMAGE_CACHE_TTL_MS` | Optional in-process cache TTL for successful images in ms (default `120000`, clamped to `0`–`600000`; `0` disables). |
+| BrawlTools | `BRAWLTOOLS_REFRESH_MINUTES` | Minimum minutes between **successful** BrawlTools lookups for one club's live trophy digest (default `240`, clamped to `1`–`1440`). Official sync and stored snapshots keep running every `SYNC_INTERVAL_MINUTES`; this only throttles optional gap-fill for rows the local history cannot prove. Persisted in `brawltools_refresh_markers` (migration `0068`). Completed daily/weekly/season digests still enrich once per window. |
+| BrawlTools | `BRAWLTOOLS_RETRY_MINUTES` | Minimum minutes before retrying a failed or rate-limited live-digest lookup (default `15`, clamped to `1`–`1440`). A transient failure no longer costs the full 4h success cooldown. |
 | Brawl Stars | `BRAWL_STARS_BASE_URL` | API base URL (default `https://api.brawlstars.com/v1`). |
-| Brawl Stars | `SYNC_INTERVAL_MINUTES` | Sync cadence in minutes (default `60`, clamped to `1`â€“`1440`). An additional boundary sync runs one minute before each UTC daily, season-start and season-end boundary so trophy digests have real official baselines and endings. |
+| Brawl Stars | `SYNC_INTERVAL_MINUTES` | Sync cadence in minutes (default `60`, clamped to `1`–`1440`). An additional boundary sync runs one minute before each UTC daily, season-start and season-end boundary so trophy digests have real official baselines and endings. |
 | Brawl Stars | `BRAWL_STARS_MIN_INTERVAL_MS` | Minimum delay between Brawl Stars API requests in ms (default `150`). |
 | Brawl Stars | `STORE_BATTLE_RAW` | Keep the full official battle JSON in `player_battles.raw` (default `false`). Brawler and star-player names are stored in their own columns, so raw stays `{}` unless you need it for debugging. |
 | Brawl Stars | `BATTLE_ROW_RETENTION_DAYS` | Days to keep battle rows before deleting them (default `60`). Player battle history and charts expose at most 60 days; club history and leaderboards still use their own 90-day windows. |
 | Sync | `SNAPSHOT_RETENTION_DAYS` | Days to keep `club_snapshots` and `player_snapshots` before deleting them (default `90`). Snapshots only back bounded history windows. |
 | Sync | `API_METRICS_RETENTION_DAYS` | Days to keep `api_call_metrics` rows before deleting them (default `30`). Diagnostic only; expired `official_api_cache` rows are always pruned. |
-| Discord | `VERIFICATION_AUTO_CHECK_INTERVAL_SECONDS` | Automatic icon-verification poll cadence in seconds (default `300`, clamped to `15`â€“`3600`). Active challenges are checked via the official API and verified without waiting for `/verify check`. |
-| Discord | `VERIFICATION_AUTO_CHECK_BATCH_SIZE` | Maximum active challenges checked per auto-verification poll (default `50`, clamped to `1`â€“`500`) to clear large rosters within the 30-minute icon TTL while rate-limiting official API calls. |
-| Sync | `SYNC_SECRET` | Server-only bearer secret for `/api/sync`; blank makes the endpoint return `503`. |
-| Discord | `OVERVIEW_INTERVAL_MINUTES` | Club stats overview refresh cadence (default `30`, clamped to `1`â€“`1440`). The channel is set per guild with `/settings set-overview-channel`. |
-| Discord | `CLUB_LOGS_INTERVAL_MINUTES` | Members & Roles event-log poll cadence (default `5`, clamped to `1`â€“`1440`). Trophy digests are polled separately every 60s and posted once per completed window. Channels and periods are set per guild with `/clubs clublogs add`. |
+| Discord | `VERIFICATION_AUTO_CHECK_INTERVAL_SECONDS` | Automatic icon-verification poll cadence in seconds (default `300`, clamped to `15`–`3600`). Active challenges are checked via the official API and verified without waiting for `/verify check`. |
+| Discord | `VERIFICATION_AUTO_CHECK_BATCH_SIZE` | Maximum active challenges checked per auto-verification poll (default `50`, clamped to `1`–`500`) to clear large rosters within the 30-minute icon TTL while rate-limiting official API calls. |
+| Discord | `OVERVIEW_INTERVAL_MINUTES` | Club stats overview refresh cadence (default `30`, clamped to `1`–`1440`). The channel is set per guild with `/settings set-overview-channel`. |
+| Discord | `CLUB_LOGS_INTERVAL_MINUTES` | Members & Roles event-log poll cadence (default `5`, clamped to `1`–`1440`). Trophy digests are polled separately every 60s and posted once per completed window. Channels and periods are set per guild with `/clubs clublogs add`. |
 | Discord | `CLUB_LOGS_PERIOD` | Legacy global period setting; unused. Choose periods per subscription with `/clubs clublogs add ... period:...`. |
 | Brawl Stars | `BRAWL_SEASON_START_ISO` | Real UTC season start used for Season trophy progression (e.g. `2026-11-05T08:00:00.000Z`). Omit to hide Season data. All progression windows require a stored baseline snapshot within two hours of their boundary; older baselines are shown as unknown. |
 | Brawl Stars | `BRAWL_SEASON_END_ISO` | Real UTC season reset used only to time the completed-season trophy digest (e.g. `2026-12-03T08:00:00.000Z`). Later seasons are inferred from the interval. |
 | Discord | `DISCORD_TOKEN` | Bot token (server-side only). |
 | Discord | `DISCORD_CLIENT_ID` | Discord application ID. |
-| Discord | `DISCORD_CLIENT_SECRET` | Discord OAuth client secret (server-side only). |
 | Discord | `DISCORD_GUILD_ID` | Target Discord server (guild) ID. |
-| Discord | `DISCORD_CALLBACK_URL` | OAuth callback, `http://localhost:3000/api/auth/callback` locally. |
 | Discord | `DISCORD_NOTIFICATION_CHANNEL_ID` | Optional channel for membership-change notifications; blank disables them. |
 
-Only `NEXT_PUBLIC_*` is exposed to browsers. Keep every other value server-side.
+Every value is server-side only. Never commit `.env` or paste secrets into issues, logs or chat.
 
 ### Optional BrawlTools enrichment
 
@@ -70,35 +66,25 @@ BrawlHub always loads players, clubs, verification and reports from the official
 
 - `/me profile` opens the BrawlTools-style Start, Brawlers, Activity, History, Season and Accounts pages. Start is a text-only Classic Player embed (not an attached PNG): official profile/brawler data and stored trophy progression are loaded first, and the free BrawlTools player summary fills only fields official data cannot prove (such as play time, records and mastery). Fields whose source does not expose a value are omitted; no cost or match-count formula is invented. BrawlTools is credited only when one of its values is actually displayed. `/me image` remains the image-based command. Trophies, battles and club history in the other embeds come from stored official sync data; ranked/trophy-season history is queried only when a BrawlTools key is configured and is credited only when values were actually used. The navigation is bound to the invoking Discord user and guild, and every click rechecks verification. Custom emoji are used only when the current guild can supply the configured ID; otherwise Unicode fallbacks prevent raw `<:name:id>` markup. DMs keep a component-free reply.
 - `/me image` posts an in-message dropdown so the invoking user can switch presets without retyping the command; the menu is bound to that Discord user and rechecks verification on every click. DMs keep the existing component-free reply.
-- `/me image` presets try BrawlTools first: profile â†’ Classic Player, brawler â†’ Detailed Brawler, rank â†’ Brawler Ranks, trophies â†’ Brawler Trophy, highest â†’ Highest Trophy, season â†’ Season Progress, history/last_matches â†’ Last Matches, win_rate â†’ Current Win Rate, match_card â†’ Match Card.
+- `/me image` presets try BrawlTools first: profile → Classic Player, brawler → Detailed Brawler, rank → Brawler Ranks, trophies → Brawler Trophy, highest → Highest Trophy, season → Season Progress, history/last_matches → Last Matches, win_rate → Current Win Rate, match_card → Match Card.
 - `/me chart` and club chart/image styles try BrawlTools first, then fall back to locally rendered stored-data charts.
 - `/player ranked-history`, `/player trophy-seasons`, `/player push-stats` and `/player best-performance` use BrawlTools JSON when available and otherwise use stored official data.
 - `/clubs history`, `/clubs log` and `/clubs compare view:history|chart|image` add clearly labelled BrawlTools context without overwriting stored official values.
-- `/clubs overview style:image|chart`, the club details Chart button, and `/clubs compare view:â€¦` post an in-message dropdown to switch club visuals/views without retyping the command. The menu is bound to the invoking guild and user; DMs stay component-free.
-- Scheduled club-log trophy digests (daily/weekly/season) are text embeds, keep the full roster and use stored official boundary snapshots first. BrawlTools per-member player history is looked up only for rows without a provable local delta; enriched values are shown in the embed with no image or BrawlTools credit. Rows whose boundary cannot be proven by either source show `â€”` rather than a fake zero. Snapshot collection and local JSON logic continue unchanged, so `/clubs clublogs preview` still posts a local full-page PNG and Members & Roles events are also scheduled as text embeds.
+- `/clubs overview style:image|chart`, the club details Chart button, and `/clubs compare view:…` post an in-message dropdown to switch club visuals/views without retyping the command. The menu is bound to the invoking guild and user; DMs stay component-free.
+- Scheduled club-log trophy digests (daily/weekly/season) are text embeds, keep the full roster and use stored official boundary snapshots first. BrawlTools per-member player history is looked up only for rows without a provable local delta; enriched values are shown in the embed with no image or BrawlTools credit. Rows whose boundary cannot be proven by either source show `—` rather than a fake zero. Snapshot collection and local JSON logic continue unchanged, so `/clubs clublogs preview` still posts a local full-page PNG and Members & Roles events are also scheduled as text embeds.
 - Static assets fall back to `https://cdn.brawltools.net` only when BrawlAPI misses or returns its internal Brawlify fallback: player icons, club badges, brawler portraits, map art, star powers, gadgets, hypercharges and gears.
 - A successful BrawlTools image is converted to PNG, briefly cached in process, and credited with `Image by BrawlTools`; JSON context is labelled as BrawlTools data. Switching `/me image` presets shows an immediate preparing status while the first fetch runs.
-- Any failure â€” rate limit, daily quota, invalid response, network error â€” returns the existing stored/local data silently. BrawlTools is never a hard dependency.
+- Any failure — rate limit, daily quota, invalid response, network error — returns the existing stored/local data silently. BrawlTools is never a hard dependency.
 - The free tier works without a key, but a separate `BRAWLTOOLS_API_KEY` raises the limits. Keep it in its own variable and never log it.
 
 ## Discord developer portal steps
 
 1. Open <https://discord.com/developers/applications> and create an application.
 2. Copy the **Application ID** into `DISCORD_CLIENT_ID`.
-3. Under **OAuth2**, copy the **Client Secret** into `DISCORD_CLIENT_SECRET`.
-4. Add the redirect URL to **OAuth2 â†’ Redirects**: `http://localhost:3000/api/auth/callback` (matches `DISCORD_CALLBACK_URL`). Use your production callback URL when deploying.
-5. Go to **Bot**, create/reset the bot token, and put it in `DISCORD_TOKEN`.
-6. Enable the required privileged Gateway intents (e.g. Server Members) if the bot needs member data.
-7. Enable Developer Mode in Discord, right-click your server, and copy its ID into `DISCORD_GUILD_ID`.
-8. Invite the bot to that guild with the OAuth2 URL generator (bot scope and the permissions it needs).
-
-## Supabase auth configuration
-
-1. In the Supabase dashboard, open **Authentication â†’ Providers** and enable **Discord**.
-2. Paste the Discord **Client ID** and **Client Secret** from step 3/4 above.
-3. Add `http://localhost:3000/api/auth/callback` to the allowed redirect URLs (also set your production URL when deploying).
-4. Confirm `NEXT_PUBLIC_APP_URL` matches the origin users are browsing.
-5. RLS policies are applied by `npm run db:migrate`; verify private tables are not readable anonymously and never expose the service-role key to the client.
+3. Go to **Bot**, create/reset the bot token, and put it in `DISCORD_TOKEN`.
+4. Enable the required privileged Gateway intents (e.g. Server Members) if the bot needs member data.
+5. Enable Developer Mode in Discord, right-click your server, and copy its ID into `DISCORD_GUILD_ID`.
+6. Invite the bot to that guild with the OAuth2 URL generator (bot scope and the permissions it needs).
 
 ## Install and migrate
 
@@ -110,36 +96,18 @@ npm run db:status
 
 `npm run db:migrate` runs `node scripts/migrate.mjs` against `DATABASE_URL`, applying `supabase/migrations`. `npm run db:status` runs `node scripts/migrate.mjs --status`. If `db:status` reports a `0051_report_delivery_bounds_and_pages` checksum mismatch, run the tracked `npm run db:repair-checksum` runner (`scripts/repair-migration-checksum.mjs`) described in [supabase/README.md](../supabase/README.md#0051-checksum-history--one-time-repair). It defaults to a dry run; after it verifies the recorded checksum and expected schema objects, `npm run db:repair-checksum -- --apply` updates only the single `0051` ledger row. Do not use `db:baseline` as a repair. SQL bundles under `supabase/sql/*.sql` are local/untracked and must be pasted into chat or the Supabase SQL editor manually.
 
-## Running the apps
+## Running the bot
 
-Everything together:
+Development watch mode:
 
 ```sh
 npm run dev
-```
-
-Web only:
-
-```sh
-npm run dev:web
-```
-
-Bot only:
-
-```sh
-npm run dev:bot
 ```
 
 Dry-run check of the bot configuration. With no real `DISCORD_TOKEN` in `.env`, the bot logs the missing variable names and exits without connecting; with a valid token it logs in and registers commands:
 
 ```sh
 npm run bot:start
-```
-
-Production build and start:
-
-```sh
-npm start
 ```
 
 ### Image rendering fonts
@@ -178,7 +146,7 @@ When a club command is used without `tag:`, the bot automatically uses the guild
 
 ### Scheduled sync
 
-The bot runs its first sync about 5 seconds after Discord login and then every `SYNC_INTERVAL_MINUTES` (default `60`, clamped to `1`â€“`1440`). It also schedules one extra sync one minute before each UTC daily, season-start and season-end boundary so official snapshots exist for daily, weekly and season digest baselines. A local guard skips a tick if the previous in-process run is still in progress, and a Postgres-backed `sync_locks` claim prevents the bot, web cron route and separate CLI processes from overlapping. Timers are cleared on shutdown. Notifications are posted to `DISCORD_NOTIFICATION_CHANNEL_ID` when configured; otherwise the notifier is a no-op so sync can clear its claim. No secrets are logged.
+The bot runs its first sync about 5 seconds after Discord login and then every `SYNC_INTERVAL_MINUTES` (default `60`, clamped to `1`–`1440`). It also schedules one extra sync one minute before each UTC daily, season-start and season-end boundary so official snapshots exist for daily, weekly and season digest baselines. A local guard skips a tick if the previous in-process run is still in progress, and a Postgres-backed `sync_locks` claim prevents overlapping bot and CLI runs. Timers are cleared on shutdown. Notifications are posted to `DISCORD_NOTIFICATION_CHANNEL_ID` when configured; otherwise the notifier is a no-op so sync can clear its claim. No secrets are logged.
 
 `sync_runs.error` describes the current run status. `sync_runs.last_error` preserves the most recent failure even after that run is retried successfully, so recovery remains auditable. To exercise a full repeated sync while keeping all idempotency protections, run with `SYNC_INTERVAL_MINUTES=1`, wait for the next minute boundary, and run it again.
 
@@ -190,8 +158,8 @@ For each guild with an overview channel configured via `/settings set-overview-c
 
 For each guild with club logs configured via `/clubs clublogs add`, each subscription stores one or more trophy periods (`today`, `week`, `season`); repeat `/clubs clublogs add` with another `period:` choice to add more. Scheduled output is split into two streams in the configured channel:
 
-- **Trophy progression digest** â€” a text embed containing only the period's ranked trophy deltas, posted once per **completed** window. Daily covers the previous UTC day and posts at 00:00 UTC; Weekly covers the previous Mondayâ€“Sunday and posts at Monday 00:00 UTC; Season covers the configured season and posts at the first UTC midnight after `BRAWL_SEASON_END_ISO`. The digest poll runs every 5 minutes, and `public.guild_club_log_digest_posts` records `(guild_id, log_id, period, period_key)` so restarts or overlapping polls never repost a window. Scheduled posts use stored official boundary snapshots first and show the full roster; BrawlTools per-member history is queried only for rows without a provable local delta, with no image or BrawlTools credit. Rows whose boundary cannot be proven by either source show `â€”` rather than a fake zero. When BrawlTools fails they fall back to the stored-snapshot view. Seasons after the configured one are inferred from the start-to-end interval. After a successful sync, the daily message may be edited in place as a live current-UTC-day view; the ledger advances to that day so the completed-day post is suppressed and no second daily message is created. Digests are scheduled auto-posts only.
-- **Members & Roles log** â€” a separate text embed for joins, leaves, transfers, role/leadership changes and capacity, polled every `CLUB_LOGS_INTERVAL_MINUTES` (default `5`). Stored history is included so a newly added log backfills past changes once. Role events use a `ROLE UPDATED` badge and a sentence such as `Ranae (48,617 ðŸ†) was demoted to Vice-President.`, with promotion/demotion derived from the official role hierarchy. Event IDs are marked delivered only after the embed posts successfully under the legacy `today` key, so failures stay queued for retry and old ledger rows are not republished. The embed's `Capacity` field shows the newest stored state (`30/30 full`, `28/30 open`, or `â€”`), not the number of capacity-transition rows.
+- **Trophy progression digest** — a text embed containing only the period's ranked trophy deltas, posted once per **completed** window. Daily covers the previous UTC day and posts at 00:00 UTC; Weekly covers the previous Monday–Sunday and posts at Monday 00:00 UTC; Season covers the configured season and posts at the first UTC midnight after `BRAWL_SEASON_END_ISO`. The digest poll runs every 5 minutes, and `public.guild_club_log_digest_posts` records `(guild_id, log_id, period, period_key)` so restarts or overlapping polls never repost a window. Scheduled posts use stored official boundary snapshots first and show the full roster; BrawlTools per-member history is queried only for rows without a provable local delta, with no image or BrawlTools credit. Rows whose boundary cannot be proven by either source show `—` rather than a fake zero. When BrawlTools fails they fall back to the stored-snapshot view. Seasons after the configured one are inferred from the start-to-end interval. After a successful sync, the daily message may be edited in place as a live current-UTC-day view; the ledger advances to that day so the completed-day post is suppressed and no second daily message is created. Digests are scheduled auto-posts only.
+- **Members & Roles log** — a separate text embed for joins, leaves, transfers, role/leadership changes and capacity, polled every `CLUB_LOGS_INTERVAL_MINUTES` (default `5`). Stored history is included so a newly added log backfills past changes once. Role events use a `ROLE UPDATED` badge and a sentence such as `Ranae (48,617 🏆) was demoted to Vice-President.`, with promotion/demotion derived from the official role hierarchy. Event IDs are marked delivered only after the embed posts successfully under the legacy `today` key, so failures stay queued for retry and old ledger rows are not republished. The embed's `Capacity` field shows the newest stored state (`30/30 full`, `28/30 open`, or `—`), not the number of capacity-transition rows.
 
 Scheduled club-log embeds use official-API sync history stored by the bot; they are never live and never use BrawlAPI/Brawlify as a data source, except for the opt-in BrawlTools gap-fill described above. `/clubs clublogs remove club:<club-uuid> [period:...]` removes one period, or all subscriptions for that club when omitted. `/clubs clublogs preview club:<club-uuid> [period:...]` still posts the combined full-page PNG on demand: it requires `clubs:write`, only accepts a log configured for the current guild, acknowledges privately and posts the PNG publicly with no components.
 
@@ -199,7 +167,7 @@ Icon verification is automatic. After `/verify tag tag:YOURTAG`, the bot polls a
 
 ### Verified-player nickname sync
 
-For each guild with `guild_settings.nickname_sync_enabled = true` (the default after migration `0053`), BrawlHub automatically sets a verified member's **server nickname** from their linked Brawl Stars player name. The format is `<prefix> <player name>`, for example `[TAG] Alpha`; brackets are kept exactly as typed. Configure the server-wide default with `/fn nickname set prefix:[TAG]`, remove it with `/fn nickname clear`, and inspect the current setup with `/fn nickname view`. A registered club can override the default: `/fn nickname set prefix:[TAG] club:<registered club>` sets that club's prefix, `/fn nickname clear club:<registered club>` removes it, and both the `club` option and `/settings setup` â†’ Automation & nicknames â†’ Club nickname prefixes offer the registered-club picker. The prefix resolves from the verified main's **current club** (`club_memberships.valid_to IS NULL`), then the server default, then no prefix. `/fn nickname me` refreshes only your own nickname using the same resolved prefix, and `/fn nickname enable` / `disable` control the per-guild automatic job. The same job runs after verification, after completed syncs, after a club join/leave/switch, when a club prefix is set or cleared, and on the `AUTO_ROLE_INTERVAL_MINUTES` (default `15`) reconciliation schedule, so renamed players are picked up without a manual command.
+For each guild with `guild_settings.nickname_sync_enabled = true` (the default after migration `0053`), BrawlHub automatically sets a verified member's **server nickname** from their linked Brawl Stars player name. The format is `<prefix> <player name>`, for example `[TAG] Alpha`; brackets are kept exactly as typed. Configure the server-wide default with `/fn nickname set prefix:[TAG]`, remove it with `/fn nickname clear`, and inspect the current setup with `/fn nickname view`. A registered club can override the default: `/fn nickname set prefix:[TAG] club:<registered club>` sets that club's prefix, `/fn nickname clear club:<registered club>` removes it, and both the `club` option and `/settings setup` → Automation & nicknames → Club nickname prefixes offer the registered-club picker. The prefix resolves from the verified main's **current club** (`club_memberships.valid_to IS NULL`), then the server default, then no prefix. `/fn nickname me` refreshes only your own nickname using the same resolved prefix, and `/fn nickname enable` / `disable` control the per-guild automatic job. The same job runs after verification, after completed syncs, after a club join/leave/switch, when a club prefix is set or cleared, and on the `AUTO_ROLE_INTERVAL_MINUTES` (default `15`) reconciliation schedule, so renamed players are picked up without a manual command.
 
 Nicknames are limited to 32 characters: the prefix is capped at 16, then the player name is truncated to fit. Only guild-scoped verified main accounts are used; BrawlHub never infers ownership from Discord names or player tags. The bot needs `Manage Nicknames` and a role above the target member; permission, hierarchy, missing-member and owner cases are logged and skipped without failing verification or sync. Bot accounts and the guild owner are never renamed.
 
@@ -207,35 +175,14 @@ BrawlHub records every nickname it actually applies in the service-role-only `gu
 
 Rollout: apply `0056_guild_managed_nicknames.sql` and `0069_guild_club_nickname_prefixes.sql` with `npm run db:migrate` before deploying the bot build that writes the ledger and per-club prefixes. Sync remains opt-out (`nickname_sync_enabled NOT NULL DEFAULT true`); no slash-command anchors were added and nickname configuration stays under `/fn nickname ...` and `/settings setup`. Per-club prefixes live in `guild_club_nickname_prefixes` keyed `(guild_id, club_id)` and reference registered `clubs`, so only clubs tracked by the server can be configured. Existing nicknames have no ledger row, so BrawlHub will only begin restoring originals after the first nickname it applies post-migration.
 
-Sync completion/failure and verification completion/failure send best-effort, mention-safe embeds to guild-configured channels. Operator notices use Unicode fallbacks (`âœ… âŒ ðŸ·ï¸ ðŸ‘¥ ðŸ“ â„¹ï¸`) with `@name` text only â€” Discord pings are always disabled. Member-sync and verification failures use the line `â„¹ï¸ Verification will be deleted after 30 minutes.`, matching the in-bot verification TTL. Sync notices use the announcement channel with verification fallback; verification notices use the verification channel with announcement fallback. A notice failure never changes the sync or verification result. Reports remain scheduled auto-posts; leave `REPORTS_IMMEDIATE_ON_START=false`. The report PNG capacity column is the current club state from the newest completed sync snapshot (`Open x/30`, `Full 30/30`, or `Unknown`), not a count of historical capacity transitions.
-
-### Cron route
-
-The web app exposes `POST /api/sync` (and `GET /api/sync`) with the same sync path. Set `SYNC_SECRET` and have your scheduler send it as a bearer token:
-
-```sh
-curl -X POST http://localhost:3000/api/sync \
-  -H "Authorization: Bearer $SYNC_SECRET"
-```
-
-Responses are JSON with `Cache-Control: no-store`: `200` for `completed`/`skipped`, `401` for an invalid or missing token, `503` when `SYNC_SECRET` is unset, and `500` when the sync `failed`. Keep `SYNC_SECRET` server-side; it is never included in responses or logs.
-
-## Health check
-
-The web app exposes `GET /api/health`. With the web server running (`npm run dev:web`), check it with:
-
-```sh
-curl http://localhost:3000/api/health
-```
-
-The response is JSON containing `status` (`ok` when all checks pass, otherwise `degraded`), `timestamp`, and `checks` with booleans for `supabase` (a live query against `clubs` using the trusted client, when Supabase is configured), `brawlStarsKey`, and `discordConfig`. These are presence checks only â€” secret values are never read into the response. The endpoint always returns HTTP 200; inspect `status` rather than relying on the HTTP code.
+Sync completion/failure and verification completion/failure send best-effort, mention-safe embeds to guild-configured channels. Operator notices use Unicode fallbacks (`✅ ❌ 🏷️ 👥 📝 ℹ️`) with `@name` text only — Discord pings are always disabled. Member-sync and verification failures use the line `ℹ️ Verification will be deleted after 30 minutes.`, matching the in-bot verification TTL. Sync notices use the announcement channel with verification fallback; verification notices use the verification channel with announcement fallback. A notice failure never changes the sync or verification result. Reports remain scheduled auto-posts; leave `REPORTS_IMMEDIATE_ON_START=false`. The report PNG capacity column is the current club state from the newest completed sync snapshot (`Open x/30`, `Full 30/30`, or `Unknown`), not a count of historical capacity transitions.
 
 ## Deployment notes
 
-- Set all non-`NEXT_PUBLIC_*` variables in the hosting environment (server/function secrets), not in client bundles. Use production values for `NEXT_PUBLIC_APP_URL`, `DISCORD_CALLBACK_URL`, and the Supabase redirect allow list.
+- Set all environment variables as server-side hosting secrets.
 - Run `npm run db:migrate` from a trusted deployment step with access to `DATABASE_URL`; keep the service-role key out of public build steps.
-- Deploy the web app as a Next.js 16 app and run the bot as a separate long-lived process/worker (`npm run bot:start`). They scale independently.
-- In CI, run `npm run typecheck`, `npm test`, and `npm run build` before deploying.
+- Run the bot as a long-lived process/worker with `npm run bot:start`.
+- In CI, run `npm run typecheck` and `npm test` before deploying.
 - Ensure RLS is enabled on private tables and that the service-role key is used only by trusted jobs.
 
 ## Troubleshooting
@@ -246,10 +193,5 @@ The response is JSON containing `status` (`ok` when all checks pass, otherwise `
 | `Cannot find type definition file for 'node'` (TS2688) or `tsx: not found` | Dependencies were installed with `NODE_ENV=production` or `--omit=dev`, so devDependencies were skipped | Run `npm ci` from the repository root; the committed `.npmrc` forces `include=dev`. Do not use `npm ci --omit=dev` for this project. |
 | Migration fails to connect | Wrong `DATABASE_URL` | Check the direct Postgres connection string and network access; re-run `npm run db:migrate`. |
 | `Checksum mismatch for 0051_report_delivery_bounds_and_pages` | Database recorded the temporarily edited `0051` from commit `9e26703` | Back up, run `npm run db:repair-checksum` (dry run), then `npm run db:repair-checksum -- --apply` after its schema checks pass. Then run `db:status` and `db:migrate`. See [supabase/README.md](../supabase/README.md#0051-checksum-history--one-time-repair). Never use `db:baseline`. |
-| Supabase reads return empty or 401 | Wrong anon key, or RLS blocking rows | Verify `SUPABASE_URL`/`SUPABASE_ANON_KEY` and the user's club mapping/RLS policies. Do not "fix" by using the service-role key in the browser. |
-| Discord login rejected / redirect mismatch | Callback URL not allowed | Add the exact `DISCORD_CALLBACK_URL` to Discord OAuth2 Redirects and Supabase allowed redirect URLs. |
 | Bot fails to connect or times out | Bad `DISCORD_TOKEN` or missing intents | Reset the token in the developer portal, update `DISCORD_TOKEN`, and enable required privileged intents. |
 | Brawl Stars API 401/403 | Invalid/missing key or wrong header | Confirm `BRAWL_STARS_API_KEY` is sent as `Authorization: Bearer <key>` from server code only. |
-| Port 3000 already in use | Another local process | Stop that process or change the web port and update `NEXT_PUBLIC_APP_URL`/`DISCORD_CALLBACK_URL` to match. |
-| Health check reports `degraded` | Supabase query failed, or `BRAWL_STARS_API_KEY` / `DISCORD_TOKEN` not configured | Check those env values and database connectivity; the endpoint reports presence only, never secrets. |
-| Health check returns 404 | Web server not running on port 3000, or wrong path | Start `npm run dev:web` and request `/api/health`. |

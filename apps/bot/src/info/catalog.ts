@@ -129,12 +129,12 @@ export const ABOUT_SECTIONS: readonly { readonly title: string; readonly body: s
   {
     title: 'Multi-club tools',
     body:
-      'The bot and website can work across multiple registered clubs: browse club and player profiles, compare clubs or players, inspect stored history, follow tracked members and review leaderboards.',
+      'The bot can work across multiple registered clubs: browse club and player profiles, compare clubs or players, inspect stored history, follow tracked members and review leaderboards.',
   },
   {
-    title: 'Website and Discord bot',
+    title: 'Discord bot',
     body:
-      'The website provides dashboards and configuration screens. The Discord bot exposes the same BrawlHub data through slash commands and limits administrative actions to authorised global staff.',
+      'BrawlHub exposes club, player and history data through slash commands and limits administrative actions to authorised global staff.',
   },
   {
     title: 'Official API data',

@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes the data and security design for BrawlHub. The foundation covers root configuration, the `.env` template, the migration runner, the initial schema with RLS, workspace skeletons (web health endpoint, bot ping command), and the `shared`, `database`, and `logging` packages. The dashboard, sync engine, and Discord auth commands build on that foundation. See the [delivery capabilities](#delivery-capabilities).
+This document describes the data and security design for BrawlHub. The repository covers root configuration, the `.env` template, the migration runner, the initial schema with RLS, the bot workspace, and the `shared`, `database` and `logging` packages. The sync engine and Discord commands build on that foundation. See the [delivery capabilities](#delivery-capabilities).
 
 ## Goals
 
@@ -12,23 +12,22 @@ This document describes the data and security design for BrawlHub. The foundatio
 
 ## Trust boundaries
 
-There are three distinct callers of the database:
+There are two distinct callers of the database:
 
 | Caller | Credential | Access model |
 | --- | --- | --- |
-| Browser / web app | `SUPABASE_ANON_KEY` | Row-level security (RLS), scoped to `auth.uid()`. |
-| Trusted jobs (migration runner, future sync worker, bot) | `SUPABASE_SERVICE_ROLE_KEY` / `DATABASE_URL` | Bypass RLS; used only in server-side code. |
-| Supabase Auth | managed internally | Owns user sessions and the Discord provider link. |
+| Discord bot and scheduled jobs | `SUPABASE_SERVICE_ROLE_KEY` | Server-side only; bypasses RLS for sync, verification and administration. |
+| Migration runner and CLIs | `SUPABASE_SERVICE_ROLE_KEY` / `DATABASE_URL` | Bypass RLS; run from trusted operator machines or deployment steps. |
 
-Only `NEXT_PUBLIC_*` variables may reach the browser. The service-role key, direct `DATABASE_URL`, `DISCORD_*` secrets, and `BRAWL_STARS_API_KEY` must remain server-side. The web app's request-scoped Supabase client uses the anon key only.
+The service-role key, direct `DATABASE_URL`, `DISCORD_*` secrets and `BRAWL_STARS_API_KEY` must remain server-side. No secret is exposed to Discord users; bot responses contain rendered data only.
 
 ## User-scoped Supabase access: RLS vs service role
 
 - **RLS is enabled on every table.** Public tables have an explicit `SELECT ... USING (true)` policy; private tables have policies keyed on `auth.uid()` resolved through club-scoped roles.
-- **Authorization uses `user_roles`.** Rows carry `scope` (`global` or `club`), `club_id`, and `role` (`owner`, `admin`, `staff`, `member`). Because `user_roles` is intentionally invisible to clients, policies call `SECURITY DEFINER` helpers — `is_global_staff(auth.uid())` and `has_club_access(auth.uid(), club_id)` — which read roles on the caller's behalf.
+- **Authorization uses `user_roles`.** Rows carry `scope` (`global` or `club`), `club_id`, and `role` (`owner`, `admin`, `staff`, `member`). Policies call `SECURITY DEFINER` helpers — `is_global_staff(auth.uid())` and `has_club_access(auth.uid(), club_id)` — which read roles on the caller's behalf.
 - **Read-only for clients.** There are no `INSERT`/`UPDATE`/`DELETE` policies for `anon` or `authenticated` anywhere. All writes are performed by the trusted service role, which bypasses RLS.
-- **Service-role access is narrowly held.** The service-role key is used only by trusted jobs: applying migrations, running sync, and maintaining derived data. It is loaded from server-only environment variables and never bundled into the web client.
-- **No `SESSION_SECRET`.** Sessions are issued and managed by Supabase Auth; there is no app-managed session encryption or token store.
+- **Service-role access is narrowly held.** The service-role key is used only by trusted jobs: applying migrations, running sync and maintaining derived data. It is loaded from server-only environment variables and never committed.
+- **Bot authorization is separate.** Discord commands resolve the actor's guild-scoped roles through the trusted client before any database action; RLS is a defence-in-depth layer for any future user-scoped client.
 
 ## Public vs private tables
 
@@ -91,18 +90,18 @@ All sync-derived writes are upserts with conflict handling so repeated runs conv
 - Names, trophies, rosters, rankings, battle history and live events always come from the official Brawl Stars API or stored official API snapshots. BrawlAPI failures degrade to Unicode/URL fallbacks and never fail a Discord command.
 - BrawlAPI `/v1/events` is not used: it is a static catalogue and cannot replace the official live `GET /events/rotation` endpoint.
 
-## No stored OAuth tokens
+## No stored Discord tokens
 
-- Discord sign-in is handled by **Supabase Auth**. Supabase owns the session and the provider linkage; the application schema contains no Discord access/refresh token columns. `discord_users` is a directory cache only.
+- BrawlHub does not operate a Discord OAuth login flow. `discord_users` is a directory cache for linked profiles only.
 - `DISCORD_TOKEN` is the bot account's own credential (not an OAuth token) and is read server-side only.
-- Removing `SESSION_SECRET` reflects this: there is no separate app-managed session or token-encryption layer.
+- No Discord access or refresh tokens are stored in the application schema.
 
 ## Data flow
 
-1. A user signs in with Discord through Supabase Auth and receives a Supabase session.
-2. The web app reads user-scoped data with the anon key; RLS limits rows to the user's roles/clubs. The health endpoint reports presence checks only.
+1. A member verifies ownership of a player tag through the in-game icon challenge; the bot writes the `profiles` and `discord_users` link with the trusted client.
+2. The bot resolves the actor's guild-scoped roles from `user_roles` before running commands.
 3. A trusted sync job takes the advisory lock, records a `sync_run`, calls the Brawl Stars API with the Bearer key, writes snapshots, derives temporal memberships and `membership_events`, and emits idempotent notifications.
-4. The bot uses server-side credentials for its commands; no Discord OAuth tokens are persisted by the app.
+4. No Discord OAuth tokens are persisted by the app.
 
 ## Delivery capabilities
 
@@ -110,8 +109,8 @@ All sync-derived writes are upserts with conflict handling so repeated runs conv
 | --- | --- | --- |
 | Verified identity and configuration | Main/alt accounts, Discord identity links, admin authorization and guild-scoped settings | Available |
 | Sync and club operations | Official API sync, registered guild clubs, club commands, overview toggles, club logs and scheduled reports | Available |
-| Player and history views | Player profiles, trophy/membership history, official battle-log history in bot and web, scoped history RLS | Available |
+| Player and history views | Player profiles, trophy/membership history, official battle-log history, scoped history RLS | Available |
 | Ranked roles and automation | Ranked-role commands (`/fn`), `/settings automation setup`, and full `/settings refresh-roles` refresh | Available |
-| Bot presentation | Static player icons, club badges and brawler portraits | Available (bot only) |
+| Bot presentation | Static player icons, club badges and brawler portraits | Available |
 
 Every capability keeps reads and writes inside the invoking Discord guild. Player and club statistics, rosters and battle logs come only from the official Brawl Stars API or stored official snapshots; BrawlAPI supplies static metadata and assets only. As an explicit operator-approved exception, scheduled trophy digests prefer stored official boundary snapshots and use BrawlTools per-member history only for rows without a provable local delta; scheduled output is text embeds with no image credit, and failures fall back to the stored official view. Stored snapshot collection and all other club-log renderers remain official/local only.

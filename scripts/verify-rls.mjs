@@ -33,8 +33,7 @@ loadDotEnv(path.join(ROOT, '.env'));
 
 const databaseUrl = (process.env.DATABASE_URL ?? '').trim();
 if (databaseUrl === '') {
-  // Forked PRs and local checkouts may not have the database secret. The
-  // repository-wide checks in verify:secrets still run for every CI job.
+  // Forked PRs and local checkouts may not have the database secret.
   console.warn(
     '[verify:rls] SKIP: DATABASE_URL is not configured; skipping the live RLS metadata check.',
   );

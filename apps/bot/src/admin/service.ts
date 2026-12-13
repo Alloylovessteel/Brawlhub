@@ -302,7 +302,7 @@ async function resolveOrProvisionActor(
   if (profileId === null) {
     throw new AdminServiceError(
       'profile_unavailable',
-      'BrawlHub could not prepare your Discord-linked account for this action. Please sign in to the website and try again.',
+      'BrawlHub could not prepare your Discord-linked account for this action. Run `/verify tag` and try again.',
     );
   }
 
@@ -1248,7 +1248,7 @@ export async function recordSyncRunAudit(
       options,
     );
   } catch (error) {
-    // Match the web admin route: a failed audit write must not turn a completed
+    // Match the admin route: a failed audit write must not turn a completed
     // sync into a reported failure.
     log.error('Manual sync audit logging failed', { error: safeErrorMessage(error) });
   }

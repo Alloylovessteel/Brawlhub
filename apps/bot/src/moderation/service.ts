@@ -21,7 +21,7 @@ const ROLES: readonly Role[] = ['owner', 'admin', 'staff', 'member'];
 
 const ERROR_MESSAGES: Readonly<Record<string, string>> = {
   forbidden: 'You do not have permission to manage blacklists.',
-  profile_not_linked: 'Your Discord account is not linked to BrawlHub. Sign in to the website first.',
+  profile_not_linked: 'Your Discord account is not linked to BrawlHub. Run `/verify tag` to link it.',
   invalid_discord_id: 'Enter a valid Discord ID.',
   'invalid-tag': 'Enter a valid Brawl Stars player tag.',
   'player-not-found': 'That player is not tracked by BrawlHub yet. Run a sync first.',

@@ -1,6 +1,5 @@
 import { SlashCommandBuilder, type ChatInputCommandInteraction } from 'discord.js';
 import { createLogger } from '@brawlhub/logging';
-import { getBotConfig } from '../config';
 import { buildSyncResultEmbed } from '../admin/embed';
 import { replyAdminError } from '../admin/errors';
 import { refreshOverviewNow } from '../clubs/overview/service';
@@ -48,11 +47,6 @@ export async function handleSyncCommand(interaction: ChatInputCommandInteraction
     return;
   }
   await handleSync(interaction, interaction.options.getBoolean('force') ?? false);
-}
-
-function websiteLine(): string | undefined {
-  const appUrl = getBotConfig().appUrl;
-  return appUrl === undefined ? undefined : `BrawlHub website: ${appUrl}`;
 }
 
 async function postOperatorNotice(result: SyncResult): Promise<void> {
@@ -141,14 +135,8 @@ export async function handleSync(
       RATE_WINDOW_MS,
     );
     if (!rateLimit.allowed) {
-      const site = websiteLine();
       await interaction.editReply({
-        content: [
-          `Too many sync requests. Try again in ${rateLimit.retryAfterSeconds} second(s).`,
-          site,
-        ]
-          .filter((line): line is string => line !== undefined)
-          .join('\n'),
+        content: `Too many sync requests. Try again in ${rateLimit.retryAfterSeconds} second(s).`,
       });
       return;
     }
@@ -157,15 +145,9 @@ export async function handleSync(
     const outcome = await runManagedSync({
       run: () => runSync({ guildId: interaction.guildId!, force }).then((r) => [r]),
     });
-    const site = websiteLine();
     if (outcome.kind === 'overlap') {
       await interaction.editReply({
-        content: [
-          'A sync is already running in this bot process. Use `/sync status` to inspect it.',
-          site,
-        ]
-          .filter((line): line is string => line !== undefined)
-          .join('\n'),
+        content: 'A sync is already running in this bot process. Use `/sync status` to inspect it.',
       });
       return;
     }
@@ -173,9 +155,7 @@ export async function handleSync(
     const result = outcome.results[0];
     if (result === undefined) {
       await interaction.editReply({
-        content: ['Sync did not produce a result.', site]
-          .filter((line): line is string => line !== undefined)
-          .join('\n'),
+        content: 'Sync did not produce a result.',
       });
       return;
     }
@@ -190,7 +170,6 @@ export async function handleSync(
     ];
     const run = result.syncRunId === '' ? null : await loadSyncRun(result.syncRunId);
     await interaction.editReply({
-      ...(site === undefined ? {} : { content: site }),
       embeds: [buildSyncResultEmbed(result, run)],
       allowedMentions: { parse: [] },
     });
@@ -204,11 +183,8 @@ export async function handleSync(
       await replyAdminError(interaction, error);
     } catch {
       try {
-        const site = websiteLine();
         await interaction.editReply({
-          content: ['Sync could not be completed. Check logs for details.', site]
-            .filter((line): line is string => line !== undefined)
-            .join('\n'),
+          content: 'Sync could not be completed. Check logs for details.',
         });
       } catch {
         // ignore

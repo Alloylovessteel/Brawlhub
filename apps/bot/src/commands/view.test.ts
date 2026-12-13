@@ -171,7 +171,7 @@ beforeEach(() => {
   mocks.viewTags.loadViewTagSummaries.mockReset();
   mocks.viewTags.loadViewTagSummaries.mockResolvedValue([]);
   mocks.config.getBotConfig.mockReset();
-  mocks.config.getBotConfig.mockReturnValue({ token: undefined, appUrl: 'https://example.test' });
+  mocks.config.getBotConfig.mockReturnValue({ token: undefined });
   mocks.permissions.getInteractionMemberRoleIds.mockReset();
   mocks.permissions.getInteractionMemberRoleIds.mockReturnValue(null);
 });

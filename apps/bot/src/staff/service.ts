@@ -40,9 +40,7 @@ const PERMISSION_ORDER: readonly Permission[] = [
 ];
 
 export function getProfileNotLinkedMessage(): string {
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL?.trim() || process.env.BRAWLHUB_WEB_URL?.trim();
-  const link = appUrl && /^https?:\/\//i.test(appUrl) ? ` ${appUrl.replace(/\/$/, '')}` : '';
-  return `Your Discord account is not linked to BrawlHub. Sign in to the website first.${link}`;
+  return 'Your Discord account is not linked to BrawlHub. Run `/verify tag` to link it.';
 }
 
 const PROFILE_NOT_LINKED_MESSAGE = getProfileNotLinkedMessage();

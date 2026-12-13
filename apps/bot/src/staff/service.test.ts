@@ -218,7 +218,7 @@ describe('staff actor authorization', () => {
   it('rejects unlinked and invalid Discord users', async () => {
     const db: any = createFakeDb(baseTables());
     const message =
-      'Your Discord account is not linked to BrawlHub. Sign in to the website first.';
+      'Your Discord account is not linked to BrawlHub. Run `/verify tag` to link it.';
     await expectStaffError(resolveStaffActor('999999999999999999', { db }), 'profile_not_linked', message);
     await expectStaffError(resolveStaffActor('not-a-snowflake', { db }), 'profile_not_linked', message);
   });
