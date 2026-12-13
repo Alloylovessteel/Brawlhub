@@ -105,7 +105,7 @@ export function battleKey(item: BattleLogItem): string {
   return createHash('sha256').update(parts.join('|')).digest('hex');
 }
 
-/** Named alias for the stable battle dedupe key used by the live battle worker. */
+/** Named alias for the stable battle dedupe key used by sync collection. */
 export function buildBattleKey(item: BattleLogItem): string {
   return battleKey(item);
 }
