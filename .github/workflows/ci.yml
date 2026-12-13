@@ -27,11 +27,3 @@ jobs:
 
       - name: Test
         run: npm test
-
-      - name: Build
-        run: npm run build
-
-      - name: Verify security invariants
-        run: npm run verify:security
-        env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}

@@ -24,6 +24,7 @@ The script:
 
 - reads `DATABASE_URL` from the environment, falling back to a simple parser for the root `.env`;
 - tracks applied versions by filename in `public.schema_migrations` (`version`, `checksum`, `applied_at`);
+- keeps that ledger RLS-enabled and service-role-only, since it lives in the exposed `public` schema;
 - hashes each migration with SHA-256 and skips matching applied versions;
 - exits with an error if an already-applied file's checksum changed (do not edit applied migrations — add a new one);
 - runs every migration in a single transaction and never logs connection details.

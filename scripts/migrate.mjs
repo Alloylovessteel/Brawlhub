@@ -121,6 +121,14 @@ async function ensureMigrationTable(client) {
       applied_at timestamptz NOT NULL DEFAULT now()
     )
   `);
+  // A fresh Supabase project exposes new public tables to anon/authenticated by
+  // default. Harden the ledger at creation time so it is never briefly
+  // readable/writable over PostgREST while migrations are still pending.
+  await client.query(`
+    ALTER TABLE public.schema_migrations ENABLE ROW LEVEL SECURITY;
+    REVOKE ALL ON TABLE public.schema_migrations FROM PUBLIC, anon, authenticated;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.schema_migrations TO service_role;
+  `);
 }
 
 /** Apply one migration and its bookkeeping in a single transaction. */
