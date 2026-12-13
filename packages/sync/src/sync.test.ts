@@ -3,6 +3,8 @@ import { createTrustedClient } from '@brawlhub/database';
 import type { BattleLogItem, BrawlStarsClient, Club, ClubMember } from '@brawlhub/brawl-stars';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+  battleKey,
+  battleLogFingerprint,
   collectBattleLogs,
   loadRegisteredClubs,
   listGuildIdsWithRegisteredClubs,
@@ -227,7 +229,8 @@ function withInfrastructureHandlers(handlers: Record<string, Handler>): Record<s
     'rpc:assert_sync_lock_ownership': () => ({ data: true }),
     'rpc:latest_club_snapshot_hashes': () => ({ data: [] }),
     'rpc:latest_player_snapshot_hashes': () => ({ data: [] }),
-    'rpc:set_player_last_battle_at': () => ({ data: 0 }),
+    'rpc:set_player_battle_log_state': () => ({ data: 0 }),
+    'rpc:insert_player_battles': () => ({ data: 0 }),
     'rpc:apply_membership_transition': () => ({ data: 'event-rpc-1' }),
     'rpc:apply_club_role_change': () => ({ data: 'role-change-1' }),
     'rpc:list_oldest_unsent_membership_events': () => ({ data: [] }),
@@ -387,7 +390,13 @@ function setupSuccessfulSync(options: {
       'sync_runs:insert': () => ({ data: [{ id: 'run-forced' }] }),
       'sync_runs:update': () => ({ data: [{ id: 'run-1' }] }),
       'players:select': (call) => {
-        const row = { id: 'player-1', tag: 'G2P9', name: 'Player One', last_battle_at: null };
+        const row = {
+          id: 'player-1',
+          tag: 'G2P9',
+          name: 'Player One',
+          last_battle_at: null,
+          battle_log_fingerprint: null,
+        };
         return call.mode === 'array' ? { data: [row] } : { data: row };
       },
       'players:upsert': (call) => {
@@ -520,15 +529,45 @@ const LATE_BATTLE: BattleLogItem = {
   battle: { type: 'ranked', result: 'defeat', trophyChange: -6 },
 };
 
+function fingerprintOf(battles: BattleLogItem[]): string {
+  return battleLogFingerprint(
+    battles.map((battle) => battleKey(battle)),
+    false,
+  );
+}
+
+interface OfferedBattleRow {
+  battle_time: string;
+  raw: unknown;
+  brawler_name: string | null;
+  star_player_name: string | null;
+}
+
+function offeredBattleRows(): OfferedBattleRow[] {
+  const call = callsFor('rpc:insert_player_battles', 'select')[0];
+  const payload = call?.payload as { p_rows?: OfferedBattleRow[] } | undefined;
+  return payload?.p_rows ?? [];
+}
+
 function setupBattleSync(input: {
   lastBattleAt: string | null;
   battles: BattleLogItem[];
   storedBattleTimes?: string[];
+  storedFingerprint?: string | null;
 }): void {
   setupSuccessfulSync();
+  const fingerprint = input.storedFingerprint ?? null;
   fake.state.handlers['players:select'] = (call) => {
     if (call.mode === 'array') {
-      return { data: [{ id: 'player-1', last_battle_at: input.lastBattleAt }] };
+      return {
+        data: [
+          {
+            id: 'player-1',
+            last_battle_at: input.lastBattleAt,
+            battle_log_fingerprint: fingerprint,
+          },
+        ],
+      };
     }
     return {
       data: {
@@ -536,21 +575,18 @@ function setupBattleSync(input: {
         tag: 'G2P9',
         name: 'Player One',
         last_battle_at: input.lastBattleAt,
+        battle_log_fingerprint: fingerprint,
       },
     };
   };
   fake.state.handlers['players:update'] = () => ({ data: [] });
-  fake.state.handlers['rpc:set_player_last_battle_at'] = () => ({ data: 1 });
+  fake.state.handlers['rpc:set_player_battle_log_state'] = () => ({ data: 1 });
   const stored = new Set(input.storedBattleTimes ?? []);
-  fake.state.handlers['player_battles:upsert'] = (call) => {
-    const rows = (Array.isArray(call.payload) ? call.payload : [call.payload]) as Array<{
-      battle_time: string;
-    }>;
-    const inserted = rows
-      .filter((row) => !stored.has(row.battle_time))
-      .map((row, index) => ({ id: `inserted-${index}`, battle_time: row.battle_time }));
+  fake.state.handlers['rpc:insert_player_battles'] = (call) => {
+    const rows = (call.payload as { p_rows: Array<{ battle_time: string }> }).p_rows;
+    const inserted = rows.filter((row) => !stored.has(row.battle_time));
     for (const row of inserted) stored.add(row.battle_time);
-    return { data: inserted };
+    return { data: inserted.length };
   };
   fake.api.current = apiClient({ getBattleLog: async () => input.battles });
 }
@@ -1573,15 +1609,17 @@ describe('runSync', () => {
 
     expect(result.status).toBe('completed');
     expect(result.battlesCollected).toBe(1);
-    const upserts = callsFor('player_battles', 'upsert');
-    expect(upserts).toHaveLength(1);
-    expect(upserts[0]?.payload).toHaveLength(2);
-    expect(upserts[0]?.options).toEqual({
-      onConflict: 'player_id,battle_key',
-      ignoreDuplicates: true,
-    });
-    expect(callsFor('rpc:set_player_last_battle_at', 'select')[0]?.payload).toEqual({
-      p_updates: [{ player_id: 'player-1', last_battle_at: '2026-01-01T00:10:00.000Z' }],
+    const inserts = callsFor('rpc:insert_player_battles', 'select');
+    expect(inserts).toHaveLength(1);
+    expect(offeredBattleRows()).toHaveLength(2);
+    expect(callsFor('rpc:set_player_battle_log_state', 'select')[0]?.payload).toEqual({
+      p_updates: [
+        {
+          player_id: 'player-1',
+          last_battle_at: '2026-01-01T00:10:00.000Z',
+          battle_log_fingerprint: fingerprintOf([OLD_BATTLE, NEW_BATTLE]),
+        },
+      ],
     });
   });
 
@@ -1602,29 +1640,41 @@ describe('runSync', () => {
     const result = await runSync({ now: T0, guildId: 'guild-test' });
 
     expect(result.status).toBe('completed');
-    const payload = callsFor('player_battles', 'upsert')[0]?.payload as Array<{
-      raw: unknown;
-      brawler_name: string | null;
-      star_player_name: string | null;
-    }>;
+    const payload = offeredBattleRows();
     expect(payload[0]?.raw).toEqual({});
     expect(payload[0]?.brawler_name).toBe('Shelly');
     expect(payload[0]?.star_player_name).toBe('Rival');
   });
 
-  it('re-upserts current battles without counting them as new', async () => {
+  it('skips the write path when the stored fingerprint is unchanged', async () => {
     setupBattleSync({
       lastBattleAt: '2026-01-01T00:10:00.000Z',
       battles: [OLD_BATTLE, NEW_BATTLE],
       storedBattleTimes: ['2026-01-01T00:00:00.000Z', '2026-01-01T00:10:00.000Z'],
+      storedFingerprint: fingerprintOf([OLD_BATTLE, NEW_BATTLE]),
     });
 
     const result = await runSync({ now: T0, guildId: 'guild-test' });
 
     expect(result.status).toBe('completed');
     expect(result.battlesCollected).toBe(0);
-    expect(callsFor('player_battles', 'upsert')[0]?.payload).toHaveLength(2);
-    expect(callsFor('rpc:set_player_last_battle_at', 'select')).toHaveLength(0);
+    expect(callsFor('rpc:insert_player_battles', 'select')).toHaveLength(0);
+    expect(callsFor('rpc:set_player_battle_log_state', 'select')).toHaveLength(0);
+  });
+
+  it('re-offers the log when the stored fingerprint changes', async () => {
+    setupBattleSync({
+      lastBattleAt: '2026-01-01T00:00:00.000Z',
+      battles: [OLD_BATTLE, NEW_BATTLE],
+      storedBattleTimes: ['2026-01-01T00:00:00.000Z'],
+      storedFingerprint: fingerprintOf([OLD_BATTLE]),
+    });
+
+    const result = await runSync({ now: T0, guildId: 'guild-test' });
+
+    expect(result.status).toBe('completed');
+    expect(result.battlesCollected).toBe(1);
+    expect(offeredBattleRows()).toHaveLength(2);
   });
 
   it('does not rewrite a last_battle_at returned with a +00:00 offset for the same instant', async () => {
@@ -1637,7 +1687,15 @@ describe('runSync', () => {
     const result = await runSync({ now: T0, guildId: 'guild-test' });
 
     expect(result.status).toBe('completed');
-    expect(callsFor('rpc:set_player_last_battle_at', 'select')).toHaveLength(0);
+    expect(callsFor('rpc:set_player_battle_log_state', 'select')[0]?.payload).toEqual({
+      p_updates: [
+        {
+          player_id: 'player-1',
+          last_battle_at: '',
+          battle_log_fingerprint: fingerprintOf([NEW_BATTLE]),
+        },
+      ],
+    });
   });
 
   it('writes all fetched battles when last_battle_at is unknown', async () => {
@@ -1647,7 +1705,7 @@ describe('runSync', () => {
 
     expect(result.status).toBe('completed');
     expect(result.battlesCollected).toBe(2);
-    expect(callsFor('player_battles', 'upsert')[0]?.payload).toHaveLength(2);
+    expect(offeredBattleRows()).toHaveLength(2);
   });
 
   it('does not drop a late battle older than the stored last_battle_at', async () => {
@@ -1661,20 +1719,28 @@ describe('runSync', () => {
 
     expect(result.status).toBe('completed');
     expect(result.battlesCollected).toBe(1);
-    const payload = callsFor('player_battles', 'upsert')[0]?.payload as Array<{
-      battle_time: string;
-    }>;
+    const payload = offeredBattleRows();
     expect(payload.map((row) => row.battle_time)).toContain('2026-01-01T00:05:00.000Z');
-    expect(callsFor('rpc:set_player_last_battle_at', 'select')).toHaveLength(0);
+    expect(callsFor('rpc:set_player_battle_log_state', 'select')[0]?.payload).toEqual({
+      p_updates: [
+        {
+          player_id: 'player-1',
+          last_battle_at: '',
+          battle_log_fingerprint: fingerprintOf([OLD_BATTLE, LATE_BATTLE, NEW_BATTLE]),
+        },
+      ],
+    });
   });
 });
 
 describe('collectBattleLogs fencing', () => {
   it('stops queued players and skips writes once the sync lease is lost', async () => {
     setHandlers({
-      'player_battles:upsert': () => ({ data: [{ id: 'battle-1' }] }),
-      'players:select': () => ({ data: { last_battle_at: null } }),
-      'rpc:set_player_last_battle_at': () => ({ data: 0 }),
+      'rpc:insert_player_battles': () => ({ data: 1 }),
+      'players:select': () => ({
+        data: { last_battle_at: null, battle_log_fingerprint: null },
+      }),
+      'rpc:set_player_battle_log_state': () => ({ data: 0 }),
     });
     const controller = new AbortController();
     const getBattleLog = vi.fn(async () => {
@@ -1702,7 +1768,7 @@ describe('collectBattleLogs fencing', () => {
 
     expect(getBattleLog).toHaveBeenCalledTimes(1);
     expect(assertBeforeWrite).not.toHaveBeenCalled();
-    expect(callsFor('player_battles', 'upsert')).toHaveLength(0);
+    expect(callsFor('rpc:insert_player_battles', 'select')).toHaveLength(0);
   });
 });
 

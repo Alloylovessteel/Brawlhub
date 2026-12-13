@@ -110,27 +110,26 @@ export function buildBattleKey(item: BattleLogItem): string {
   return battleKey(item);
 }
 
-export interface CollectedBattleLog {
-  readonly playerId: string;
-  readonly key: string;
-  readonly battleTime: string;
-  readonly mode: string | null;
-  readonly map: string | null;
-  readonly battleType: string | null;
-  readonly result: string | null;
-  readonly trophyChange: number | null;
-  readonly raw: Record<string, unknown>;
+/**
+ * Digest of one player's fetched battle-key set. The version prefix and raw
+ * storage flag are part of the hash so a collector change (new display fields,
+ * or STORE_BATTLE_RAW flipped on) forces one clean re-offer instead of being
+ * hidden by an unchanged key set.
+ */
+const BATTLE_FINGERPRINT_VERSION = 'v1';
+
+export function battleLogFingerprint(
+  battleKeys: readonly string[],
+  storeBattleRaw: boolean,
+): string {
+  const digest = createHash('sha256')
+    .update([...battleKeys].sort().join('|'))
+    .update(`|${storeBattleRaw ? 'raw' : 'lean'}`)
+    .digest('hex');
+  return `${BATTLE_FINGERPRINT_VERSION}:${digest}`;
 }
 
 export interface CollectBattleLogsOptions {
-  /**
-   * Emit every valid official battle to onCollected before the deduped write.
-   * Kept for live delivery, whose own ledger is the authoritative dedupe source;
-   * scheduled sync emits after a successful write instead.
-   */
-  readonly emitAllBattles?: boolean;
-  /** Called for every battle row accepted for storage, for live delivery readers. */
-  readonly onCollected?: (battle: CollectedBattleLog) => void;
   /** Called when a fetch or battle write fails for one player. */
   readonly onError?: (input: {
     readonly playerId: string;
@@ -207,12 +206,14 @@ function battleDisplayFields(
 }
 
 /**
- * Shared battle-log collector for scheduled sync and opted-in live tracking.
- * Battles are fetched per player, then written in row chunks so a 256-player
- * sync makes a handful of database requests instead of one per player. Every
- * valid official battle is offered to the deduped `player_battles` write; a
- * late-arriving older battle is never discarded just because a newer one was
- * already seen. Only genuinely inserted rows are counted.
+ * Shared battle-log collector for scheduled sync. Battles are fetched per
+ * player, then written in row chunks so a 256-player sync makes a handful of
+ * database requests instead of one per player.
+ *
+ * Each player's fetched key set is hashed. When that fingerprint matches the
+ * stored one the log is unchanged, so the write path is skipped entirely; a
+ * new, removed or late-arriving battle changes the hash and is offered
+ * normally. Only genuinely inserted rows are counted.
  */
 export async function collectBattleLogs(
   db: SupabaseClient,
@@ -228,25 +229,12 @@ export async function collectBattleLogs(
   // player-facing history, so only keep raw JSON when explicitly requested.
   const storeBattleRaw = readBooleanEnv('STORE_BATTLE_RAW', false);
 
-  const emit = (row: PlayerBattleRow): void => {
-    options.onCollected?.({
-      playerId: row.player_id,
-      key: row.battle_key,
-      battleTime: row.battle_time,
-      mode: row.mode,
-      map: row.map,
-      battleType: row.battle_type,
-      result: row.result,
-      trophyChange: row.trophy_change,
-      raw: row.raw,
-    });
-  };
-
   const pending: Array<{
     playerId: string;
     tag: string;
     rows: PlayerBattleRow[];
     latest: string | null;
+    fingerprint: string;
   }> = [];
 
   await mapWithConcurrency(
@@ -292,48 +280,65 @@ export async function collectBattleLogs(
         .filter((row): row is PlayerBattleRow => row !== null);
       if (rows.length === 0) return;
 
-      if (options.emitAllBattles === true) {
-        for (const row of rows) emit(row);
-      }
-
       const latest = rows.reduce<string | null>((max, row) => {
         if (max === null) return row.battle_time;
         return row.battle_time > max ? row.battle_time : max;
       }, null);
-      pending.push({ playerId, tag, rows, latest });
+      pending.push({
+        playerId,
+        tag,
+        rows,
+        latest,
+        fingerprint: battleLogFingerprint(
+          rows.map((row) => row.battle_key),
+          storeBattleRaw,
+        ),
+      });
     },
     options.fence,
   );
 
   if (pending.length === 0) return 0;
 
-  // One chunked read for every player's stored cutoff instead of a read per player.
-  const lastBattleById = new Map<string, string | null>();
+  // One chunked read for every player's stored markers instead of a read per
+  // player. The fingerprint is the only extra column and rides the same query.
+  const storedById = new Map<
+    string,
+    { lastBattleAt: string | null; fingerprint: string | null }
+  >();
   for (const chunk of chunkArray(pending.map((item) => item.playerId), BATTLE_WRITE_BATCH_SIZE)) {
-    const result = await db.from('players').select('id, last_battle_at').in('id', chunk);
-    requireOk(result.error, 'Read player last battle times');
+    const result = await db
+      .from('players')
+      .select('id, last_battle_at, battle_log_fingerprint')
+      .in('id', chunk);
+    requireOk(result.error, 'Read player battle-log state');
     for (const row of (Array.isArray(result.data) ? result.data : []) as Array<{
       id?: unknown;
       last_battle_at?: unknown;
+      battle_log_fingerprint?: unknown;
     }>) {
       if (typeof row.id === 'string') {
-        lastBattleById.set(
-          row.id,
-          typeof row.last_battle_at === 'string' ? row.last_battle_at : null,
-        );
+        storedById.set(row.id, {
+          lastBattleAt: typeof row.last_battle_at === 'string' ? row.last_battle_at : null,
+          fingerprint:
+            typeof row.battle_log_fingerprint === 'string' ? row.battle_log_fingerprint : null,
+        });
       }
     }
   }
 
+  // An unchanged fingerprint means the official log returned the same battle
+  // keys as last time; nothing needs to be written for that player.
+  const changed = pending.filter(
+    (item) => storedById.get(item.playerId)?.fingerprint !== item.fingerprint,
+  );
+  const rows = changed.flatMap((item) => item.rows);
+
   const failedPlayers = new Set<string>();
   let inserted = 0;
-  const rows = pending.flatMap((item) => item.rows);
   for (const chunk of chunkArray(rows, BATTLE_WRITE_BATCH_SIZE)) {
     await options.assertBeforeWrite?.();
-    const result = await db
-      .from('player_battles')
-      .upsert(chunk, { onConflict: 'player_id,battle_key', ignoreDuplicates: true })
-      .select('id');
+    const result = await db.rpc('insert_player_battles', { p_rows: chunk });
     if (result.error) {
       for (const playerId of new Set(chunk.map((row) => row.player_id))) {
         failedPlayers.add(playerId);
@@ -347,48 +352,56 @@ export async function collectBattleLogs(
       }
       continue;
     }
-    inserted += Array.isArray(result.data) ? result.data.length : 0;
-    if (options.emitAllBattles !== true) {
-      for (const row of chunk) emit(row);
-    }
+    inserted += typeof result.data === 'number' ? result.data : 0;
   }
 
-  // Diagnostic only: every run re-offers each player's recent battle log and
-  // the unique index discards the duplicates. Comparing offered vs inserted
-  // shows how much redundant write traffic a run generates, which is what
-  // drives log-ingestion volume between syncs. No behavior change.
   log.info('Battle log sync summary', {
     syncRunId,
     playersScanned: pending.length,
+    playersUnchanged: pending.length - changed.length,
+    playersChanged: changed.length,
     battleRowsOffered: rows.length,
     battleRowsInserted: inserted,
     battleRowsRedundant: rows.length - inserted,
   });
 
-  const updates: Array<{ player_id: string; last_battle_at: string }> = [];
-  for (const item of pending) {
-    if (item.latest === null || failedPlayers.has(item.playerId)) continue;
-    const current = lastBattleById.get(item.playerId);
+  const updates: Array<{
+    player_id: string;
+    last_battle_at: string;
+    battle_log_fingerprint: string;
+  }> = [];
+  for (const item of changed) {
+    if (failedPlayers.has(item.playerId)) continue;
+    const stored = storedById.get(item.playerId);
     // PostgREST returns timestamptz as `+00:00` while `latest` is a `Z`
     // ISO string. Compare instants, never the raw strings: equal moments
     // would otherwise look newer because `Z` sorts after `+`.
-    const latestMs = Date.parse(item.latest);
-    const currentMs = current === null || current === undefined ? Number.NaN : Date.parse(current);
-    if (!Number.isFinite(currentMs) || latestMs > currentMs) {
-      updates.push({ player_id: item.playerId, last_battle_at: item.latest });
-    }
+    const latestMs = item.latest === null ? Number.NaN : Date.parse(item.latest);
+    const currentMs =
+      stored?.lastBattleAt === null || stored?.lastBattleAt === undefined
+        ? Number.NaN
+        : Date.parse(stored.lastBattleAt);
+    const advance =
+      Number.isFinite(latestMs) && (!Number.isFinite(currentMs) || latestMs > currentMs);
+    updates.push({
+      player_id: item.playerId,
+      // '' maps to NULL in the RPC, so a window shift can advance only the
+      // fingerprint without touching a newer stored battle time.
+      last_battle_at: advance ? (item.latest as string) : '',
+      battle_log_fingerprint: item.fingerprint,
+    });
   }
 
-  // One RPC per chunk; the function uses GREATEST so a race with live
-  // tracking or another sync cannot move the timestamp backwards.
+  // One RPC per chunk; the function keeps last_battle_at monotonic so a race
+  // with another guild's sync cannot move the timestamp backwards.
   for (const chunk of chunkArray(updates, PLAYER_WRITE_BATCH_SIZE)) {
     await options.assertBeforeWrite?.();
-    const { error: updateError } = await db.rpc('set_player_last_battle_at', {
+    const { error: updateError } = await db.rpc('set_player_battle_log_state', {
       p_updates: chunk,
     });
     if (updateError) {
       const tags = chunk.map((row) => byPlayer.get(row.player_id) ?? '');
-      log.warn('Could not update player last_battle_at', {
+      log.warn('Could not update player battle-log state', {
         tags,
         syncRunId,
         reason: updateError.message,

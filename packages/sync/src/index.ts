@@ -2,6 +2,7 @@ export { previewClubRegistration, registerClubFromPreview, registerClubs } from 
 export type { ClubRegistrationPreview, RegistrationResult } from './registration';
 export {
   battleKey,
+  battleLogFingerprint,
   buildBattleKey,
   collectBattleLogs,
   guildSyncScope,
@@ -19,7 +20,6 @@ export {
   withTimeout,
 } from './sync';
 export type {
-  CollectedBattleLog,
   CollectBattleLogsOptions,
   SyncRecoveryResult,
   RunSyncOptions,
