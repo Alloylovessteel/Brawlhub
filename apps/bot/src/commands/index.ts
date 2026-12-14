@@ -59,6 +59,7 @@ import {
   settingsAnchorData,
 } from './option3/settings-anchor.js';
 import { resolveLegacyComponentCommand } from './option3/component-router.js';
+import { enforceFeatureGate } from '../features/index.js';
 import {
   blacklistCommandData,
   handleBlacklist,
@@ -321,10 +322,19 @@ export async function handleInteraction(interaction: Interaction): Promise<void>
 }
 
 /** Testable dispatcher that accepts an explicit command set. */
+export interface DispatchDependencies {
+  /** Override the per-guild feature gate, primarily in routing tests. */
+  readonly enforceFeatureGate?: (interaction: Interaction) => Promise<boolean>;
+}
+
 export async function dispatchInteraction(
   interaction: Interaction,
   definitions: readonly CommandDefinition[],
+  deps: DispatchDependencies = {},
 ): Promise<void> {
+  const featureGate = deps.enforceFeatureGate ?? enforceFeatureGate;
+  if (await featureGate(interaction)) return;
+
   if (interaction.isAutocomplete()) {
     if (interaction.responded) return;
     const command = definitions.find((candidate) => candidate.data.name === interaction.commandName);

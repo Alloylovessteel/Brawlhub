@@ -748,10 +748,14 @@ export async function readMissingReportDeliveries(now: Date): Promise<MissingRep
  * Fan out the due report types for every opted-in guild. Daily runs every day,
  * weekly only on Monday's boundary, monthly only on the 1st's boundary; callers
  * pass the specific types that became due at this tick.
+ *
+ * `guildFilter` lets scheduled runs skip guilds whose report module is disabled;
+ * a failed lookup is treated as disabled.
  */
 export async function runScheduledReports(
   now: Date,
   types: readonly ReportType[] = REPORT_TYPES,
+  guildFilter?: (guildId: string) => boolean | Promise<boolean>,
 ): Promise<ScheduledReportRunResult> {
   const failedTypes = new Set<ReportType>();
   const skippedTypes = new Set<ReportType>();
@@ -779,6 +783,15 @@ export async function runScheduledReports(
   for (const target of missing.targets) {
     const type = target.period.type;
     if (!types.includes(type)) continue;
+    if (guildFilter !== undefined) {
+      let enabled = false;
+      try {
+        enabled = await guildFilter(target.guildId);
+      } catch {
+        enabled = false;
+      }
+      if (!enabled) continue;
+    }
     const channelId = target.channelId.trim();
     if (channelId === '') continue;
     try {

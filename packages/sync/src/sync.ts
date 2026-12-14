@@ -2145,6 +2145,11 @@ export interface RunSyncOptions {
   notificationOwnerId?: string;
   /** Called as soon as the sync lock is proven lost. */
   onLockLost?: (reason: string) => void;
+  /**
+   * Optional allowlist used when syncing every registered guild. Each guild is
+   * checked before it is synced; returning false skips it entirely.
+   */
+  guildFilter?: (guildId: string) => boolean | Promise<boolean>;
 }
 
 export async function listGuildIdsWithRegisteredClubs(db: SupabaseClient): Promise<string[]> {
@@ -2246,6 +2251,22 @@ export async function runSyncForAllGuilds(
 
   if (guildIds.length === 0) {
     return [skippedResult('', 'No clubs registered')];
+  }
+
+  if (options.guildFilter !== undefined) {
+    const allowed: string[] = [];
+    for (const guildId of guildIds) {
+      let enabled = false;
+      try {
+        enabled = await options.guildFilter(guildId);
+      } catch {
+        // A guild whose switch cannot be read is skipped; the next run retries.
+        enabled = false;
+      }
+      if (enabled) allowed.push(guildId);
+    }
+    guildIds = allowed;
+    if (guildIds.length === 0) return [];
   }
 
   const results: SyncResult[] = [];

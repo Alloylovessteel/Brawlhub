@@ -39,8 +39,12 @@ const RANK_PRECEDENCE: Readonly<Record<ClubRoleRank, number>> = {
   president: 3,
 };
 
+export type ClubRoleGuildFilter = (guildId: string) => boolean | Promise<boolean>;
+
 export interface ClubRoleServiceOptions {
   readonly db?: SupabaseClient;
+  /** Optional per-guild switch used by scheduled fan-out passes. */
+  readonly guildFilter?: ClubRoleGuildFilter;
 }
 
 export interface GuildClubRoleState {
@@ -611,6 +615,15 @@ export async function refreshAllConfiguredClubRoles(
 
   for (const { guildId, mapping } of configured) {
     if (Object.keys(mapping).length === 0) continue;
+    if (options.guildFilter !== undefined) {
+      let enabled = false;
+      try {
+        enabled = await options.guildFilter(guildId);
+      } catch {
+        enabled = false;
+      }
+      if (!enabled) continue;
+    }
 
     let guild: Guild | null = null;
     try {

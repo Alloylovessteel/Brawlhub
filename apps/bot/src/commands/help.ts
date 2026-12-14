@@ -14,6 +14,7 @@ import {
 } from '../discord/pagination';
 import { replyWithSafeError } from '../discord/errors';
 import { HELP_CATEGORIES, type HelpCategory } from '../info/catalog';
+import { guildIdFromInteraction, loadGuildFeatureFlags } from '../features/index.js';
 import { buildHelpPageEmbed } from '../info/embed';
 
 const COMMAND_NAME = 'help';
@@ -28,8 +29,30 @@ export const helpCommandData = new SlashCommandBuilder()
   .setName(COMMAND_NAME)
   .setDescription('Show the available BrawlHub commands');
 
-function buildPage(pageNumber: number): PagePayload {
-  const page: Page<HelpCategory> = paginate(HELP_CATEGORIES, pageNumber, CATEGORIES_PER_PAGE);
+async function visibleCategories(guildId: string | null): Promise<readonly HelpCategory[]> {
+  if (guildId === null) {
+    // DMs have no per-guild switches; show management info plus everything.
+    return HELP_CATEGORIES;
+  }
+  try {
+    const flags = await loadGuildFeatureFlags(guildId);
+    return HELP_CATEGORIES.filter((category) => {
+      if (!category.feature) return true;
+      // Roles/nicknames are exposed under the same /fn surface.
+      if (category.feature === 'roles' || category.feature === 'nicknames') {
+        return flags.roles || flags.nicknames;
+      }
+      return flags[category.feature];
+    });
+  } catch {
+    // Fail open for help so a settings outage does not hide the directory.
+    return HELP_CATEGORIES;
+  }
+}
+
+async function buildPage(pageNumber: number, guildId: string | null): Promise<PagePayload> {
+  const categories = await visibleCategories(guildId);
+  const page: Page<HelpCategory> = paginate(categories, pageNumber, CATEGORIES_PER_PAGE);
   const row = buildPaginationRow(COMMAND_NAME, page.page, page.pageCount);
   return {
     embeds: [buildHelpPageEmbed(page)],
@@ -40,7 +63,7 @@ function buildPage(pageNumber: number): PagePayload {
 export async function handleHelp(interaction: ChatInputCommandInteraction): Promise<void> {
   try {
     await interaction.reply({
-      ...buildPage(1),
+      ...(await buildPage(1, guildIdFromInteraction(interaction))),
       allowedMentions: { parse: [] },
     });
   } catch {
@@ -55,7 +78,7 @@ export async function handleHelpComponent(interaction: CommandComponentInteracti
   try {
     await interaction.deferUpdate();
     await interaction.editReply({
-      ...buildPage(pageNumber),
+      ...(await buildPage(pageNumber, guildIdFromInteraction(interaction))),
       content: null,
       allowedMentions: { parse: [] },
     });

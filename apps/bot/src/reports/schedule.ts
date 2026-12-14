@@ -28,11 +28,12 @@ function runInactivitySafely(
   now: Date,
   targets: readonly InactivityDeliveryTarget[],
   onComplete: (succeeded: boolean) => void,
+  guildFilter?: (guildId: string) => boolean | Promise<boolean>,
 ): void {
   const token = getBotConfig().token;
   if (token === undefined) return;
   const rest = new REST({ version: '10' }).setToken(token);
-  void postInactivityReports(now, rest, token, undefined, targets).then(
+  void postInactivityReports(now, rest, token, undefined, targets, guildFilter).then(
     (result) => {
       if (result.posted > 0) {
         logger.info('Inactivity reports posted', { posted: result.posted, failed: result.failed });
@@ -47,7 +48,9 @@ function runInactivitySafely(
 }
 
 /** Start the in-process UTC report schedule; returns a stop function for shutdown. */
-export function startReportsSchedule(): () => void {
+export function startReportsSchedule(
+  guildFilter?: (guildId: string) => boolean | Promise<boolean>,
+): () => void {
   const inFlight = new Set<ReportType>();
   let inactivityInFlight = false;
 
@@ -63,7 +66,11 @@ export function startReportsSchedule(): () => void {
     // "never advance durable state at startup" rule explicit.
     void markComplete;
     for (const type of types) inFlight.add(type);
-    void runScheduledReports(now, types).then(
+    const run =
+      guildFilter === undefined
+        ? runScheduledReports(now, types)
+        : runScheduledReports(now, types, guildFilter);
+    void run.then(
       undefined,
       (error: unknown) => {
         logger.warn('Scheduled reports tick failed', {
@@ -99,7 +106,7 @@ export function startReportsSchedule(): () => void {
                 targets: inactivityTargets.length,
               });
             }
-          });
+          }, guildFilter);
         }
       },
       (error: unknown) => {

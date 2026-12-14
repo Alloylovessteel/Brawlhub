@@ -543,6 +543,7 @@ export async function postInactivityReports(
   token: string | undefined,
   db: SupabaseClient = createTrustedClient(),
   targets?: readonly InactivityDeliveryTarget[],
+  guildFilter?: (guildId: string) => boolean | Promise<boolean>,
 ): Promise<InactivityReportRunResult> {
   const defaultPeriodKey = now.toISOString().slice(0, 10);
   let work: InactivityWorkItem[] = [];
@@ -571,6 +572,20 @@ export async function postInactivityReports(
     const configured = await listInactivityReportGuilds(db, defaultPeriodKey, token);
     if (configured === null) return { posted: 0, failed: 1 };
     work = configured;
+  }
+
+  if (guildFilter !== undefined) {
+    const allowed: InactivityWorkItem[] = [];
+    for (const item of work) {
+      let enabled = false;
+      try {
+        enabled = await guildFilter(item.guildId);
+      } catch {
+        enabled = false;
+      }
+      if (enabled) allowed.push(item);
+    }
+    work = allowed;
   }
 
   let posted = 0;

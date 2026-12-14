@@ -8,6 +8,8 @@ export interface HelpCommandEntry {
 export interface HelpCategory {
   readonly name: string;
   readonly entries: readonly HelpCommandEntry[];
+  /** Feature flag that owns this category. Omitted for always-available categories. */
+  readonly feature?: 'club_commands' | 'player_commands' | 'member_commands' | 'verification' | 'roles' | 'nicknames';
 }
 
 /**
@@ -18,6 +20,7 @@ export interface HelpCategory {
 export const HELP_CATEGORIES: readonly HelpCategory[] = [
   {
     name: 'Club',
+    feature: 'club_commands',
     entries: [
       {
         name: 'clubs',
@@ -32,6 +35,7 @@ export const HELP_CATEGORIES: readonly HelpCategory[] = [
   },
   {
     name: 'Player',
+    feature: 'player_commands',
     entries: [
       {
         name: 'me',
@@ -44,6 +48,7 @@ export const HELP_CATEGORIES: readonly HelpCategory[] = [
   },
   {
     name: 'Player insights',
+    feature: 'player_commands',
     entries: [
       {
         name: 'player',
@@ -56,6 +61,7 @@ export const HELP_CATEGORIES: readonly HelpCategory[] = [
   },
   {
     name: 'Membership',
+    feature: 'member_commands',
     entries: [
       {
         name: 'members',
@@ -67,6 +73,7 @@ export const HELP_CATEGORIES: readonly HelpCategory[] = [
   },
   {
     name: 'Verification',
+    feature: 'verification',
     entries: [
       {
         name: 'verify',
@@ -81,6 +88,7 @@ export const HELP_CATEGORIES: readonly HelpCategory[] = [
   },
   {
     name: 'Roles and automation',
+    feature: 'roles',
     entries: [
       {
         name: 'fn',
@@ -101,7 +109,7 @@ export const HELP_CATEGORIES: readonly HelpCategory[] = [
         usage:
           '/settings view | /settings setup | /settings roles-view | /settings set-role-mapping | /settings clear-role-mapping | /settings set-announcement-channel | /settings clear-announcement-channel | /settings set-overview-channel | /settings clear-overview-channel | /settings set-verified-role | /settings clear-verified-role | /settings set-unverified-role | /settings clear-unverified-role | /settings set-verification-log-channel | /settings clear-verification-log-channel | /settings set-report-channel | /settings clear-report-channel | /settings sync run|status | /settings inactivity view|set|clear-channel|disable | /settings audit view | /settings automation setup | /settings refresh-roles',
         description:
-          'View or change guild settings, open the grouped interactive setup menu (channels, roles, reports, verification, automation and per-club nickname prefixes), run or inspect sync, configure inactivity reports, open read-only audit access, preview automation setup, and refresh stored-role assignments.',
+          'View or change guild settings, open the grouped interactive setup menu (features, channels, roles, reports, verification, automation and per-club nickname prefixes), run or inspect sync, configure inactivity reports, open read-only audit access, preview automation setup, and refresh stored-role assignments. All modules start OFF; enable them in /settings setup → Features.',
         permission:
           'clubs:write for configuration, sync:run for /settings sync run and audit:read for /settings audit view',
       },

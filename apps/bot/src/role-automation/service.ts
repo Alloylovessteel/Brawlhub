@@ -138,9 +138,13 @@ export function setRoleAutomationClient(client: Client): void {
   cachedClient = client;
 }
 
+export type RoleAutomationGuildFilter = (guildId: string) => boolean | Promise<boolean>;
+
 export interface RoleAutomationOptions {
   readonly db?: SupabaseClient;
   readonly client?: Client;
+  /** Optional per-guild switch used by scheduled fan-out passes. */
+  readonly guildFilter?: RoleAutomationGuildFilter;
 }
 
 export interface AutoRoleConfig {
@@ -1566,6 +1570,15 @@ export async function reconcileAllConfiguredRoles(
     configuredGuilds: guildIds.length,
   };
   for (const guildId of guildIds) {
+    if (options.guildFilter !== undefined) {
+      let enabled = false;
+      try {
+        enabled = await options.guildFilter(guildId);
+      } catch {
+        enabled = false;
+      }
+      if (!enabled) continue;
+    }
     try {
       const guild = await client.guilds.fetch(guildId);
       const reconciled = await reconcileGuildRoles(guild, guildId, { db });

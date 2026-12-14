@@ -39,10 +39,14 @@ export interface KnownVerifiedMain {
   readonly verifiedAt?: string | null;
 }
 
+export type NicknameGuildFilter = (guildId: string) => boolean | Promise<boolean>;
+
 export interface NicknameServiceOptions {
   readonly db?: SupabaseClient;
   /** Explicitly null when an alt was linked and the stored main is unchanged. */
   readonly knownMain?: KnownVerifiedMain | null;
+  /** Optional per-guild switch used by scheduled fan-out passes. */
+  readonly guildFilter?: NicknameGuildFilter;
 }
 
 export interface GuildNicknameSettings {
@@ -1673,6 +1677,15 @@ export async function refreshAllConfiguredNicknames(
 
   const enabled = new Set(configuredGuildIds);
   for (const guildId of new Set([...configuredGuildIds, ...activeGuildIds])) {
+    if (options.guildFilter !== undefined) {
+      let allowed = false;
+      try {
+        allowed = await options.guildFilter(guildId);
+      } catch {
+        allowed = false;
+      }
+      if (!allowed) continue;
+    }
     try {
       const guild = await client.guilds.fetch(guildId);
       if (enabled.has(guildId)) {

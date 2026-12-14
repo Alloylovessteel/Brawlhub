@@ -1,6 +1,7 @@
 import type { Permission, Role } from '@brawlhub/shared';
 import type { ClubRegistrationPreview } from '@brawlhub/sync';
 import type { OverviewFieldKey } from '../clubs/overview/fields';
+import type { FeatureFlagMap } from '../features/registry';
 import type { StaffActor } from '../staff/types';
 
 /** Administration always resolves a Discord-linked profile with a global role. */
@@ -37,6 +38,8 @@ export interface GuildSettingsView {
   /** Scheduled inactivity digest threshold; null disables the digest. */
   readonly inactivityDays?: number | null;
   readonly inactivityChannelId?: string | null;
+  /** Per-guild module switches; every missing flag means OFF. */
+  readonly featureFlags?: FeatureFlagMap;
   readonly updatedAt: string | null;
 }
 

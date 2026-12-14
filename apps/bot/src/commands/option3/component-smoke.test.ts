@@ -162,7 +162,9 @@ describe('legacy component custom-ID smoke test', () => {
       handleComponent,
     };
 
-    await dispatchInteraction(dispatchComponentInteraction(customId), [anchor]);
+    await dispatchInteraction(dispatchComponentInteraction(customId), [anchor], {
+      enforceFeatureGate: async () => false,
+    });
 
     expect(handleComponent).toHaveBeenCalledOnce();
     expect(spies['club-overview']).toHaveBeenCalledOnce();

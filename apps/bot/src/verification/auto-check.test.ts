@@ -145,6 +145,7 @@ describe('runVerificationAutoCheck', () => {
       notifyOperator: mocks.notifyOperator,
       reconcileRoles: mocks.reconcileRoles,
       syncNickname: mocks.syncNickname,
+      isFeatureEnabled: async () => true,
     });
 
     expect(summary).toMatchObject({ candidates: 1, checked: 1, verified: 1 });
@@ -182,6 +183,7 @@ describe('runVerificationAutoCheck', () => {
       loadUsername: mocks.loadUsername,
       notifyOperator: mocks.notifyOperator,
       reconcileRoles: mocks.reconcileRoles,
+      isFeatureEnabled: async () => true,
     });
 
     expect(summary).toMatchObject({ candidates: 1, checked: 1, pending: 1, verified: 0 });
@@ -202,6 +204,7 @@ describe('runVerificationAutoCheck', () => {
       loadUsername: mocks.loadUsername,
       notifyOperator: mocks.notifyOperator,
       reconcileRoles: mocks.reconcileRoles,
+      isFeatureEnabled: async () => true,
     });
 
     expect(summary).toMatchObject({ candidates: 0, skipped: 0, checked: 0 });
@@ -221,6 +224,7 @@ describe('runVerificationAutoCheck', () => {
       loadUsername: mocks.loadUsername,
       notifyOperator: mocks.notifyOperator,
       reconcileRoles: mocks.reconcileRoles,
+      isFeatureEnabled: async () => true,
     });
 
     expect(mocks.checkVerification.mock.calls).toEqual([
@@ -253,6 +257,7 @@ describe('runVerificationAutoCheck', () => {
       loadUsername: mocks.loadUsername,
       notifyOperator: mocks.notifyOperator,
       reconcileRoles: mocks.reconcileRoles,
+      isFeatureEnabled: async () => true,
     });
     await vi.waitFor(() => expect(mocks.checkVerification).toHaveBeenCalledTimes(1));
 
@@ -262,6 +267,7 @@ describe('runVerificationAutoCheck', () => {
       loadUsername: mocks.loadUsername,
       notifyOperator: mocks.notifyOperator,
       reconcileRoles: mocks.reconcileRoles,
+      isFeatureEnabled: async () => true,
     });
     expect(overlapping.checked).toBe(0);
 
@@ -287,6 +293,7 @@ describe('runVerificationAutoCheck', () => {
       loadUsername: mocks.loadUsername,
       notifyOperator: mocks.notifyOperator,
       reconcileRoles: mocks.reconcileRoles,
+      isFeatureEnabled: async () => true,
     });
 
     expect(summary).toMatchObject({ candidates: 3, checked: 1, verified: 1 });
@@ -362,6 +369,7 @@ describe('runVerificationAutoCheck', () => {
       loadUsername: mocks.loadUsername,
       notifyOperator: mocks.notifyOperator,
       reconcileRoles: mocks.reconcileRoles,
+      isFeatureEnabled: async () => true,
     });
 
     expect(send).toHaveBeenCalledWith({
@@ -381,6 +389,7 @@ describe('runVerificationAutoCheck', () => {
       loadUsername: mocks.loadUsername,
       notifyOperator: mocks.notifyOperator,
       reconcileRoles: mocks.reconcileRoles,
+      isFeatureEnabled: async () => true,
     });
 
     expect(mocks.reconcileRoles).not.toHaveBeenCalled();

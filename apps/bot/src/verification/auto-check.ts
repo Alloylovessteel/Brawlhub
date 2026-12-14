@@ -1,5 +1,6 @@
 import { createLogger } from '@brawlhub/logging';
 import type { Client } from 'discord.js';
+import { isGuildFeatureEnabledSafe } from '../features/index.js';
 import { syncNicknameAfterVerification } from '../nickname-sync/service.js';
 import { notifyVerificationCompleted } from '../operator-notifier.js';
 import { reconcileGuildRolesForPlayer } from '../role-automation/index.js';
@@ -219,31 +220,38 @@ async function handleVerified(
   // DM-only challenges have no guild roles to reconcile.
   if (record.guildId === 'dm') return;
 
-  try {
-    const roleResult = await (deps.reconcileRoles ?? reconcileGuildRolesForPlayer)(
-      record.guildId,
-      record.discordUserId,
-      { client },
-    );
-    if (roleResult.kind === 'ok' && (roleResult.rolesAdded > 0 || roleResult.rolesRemoved > 0)) {
-      logger.info('Automatic verification auto roles reconciled', {
+  const featureEnabled =
+    deps.isFeatureEnabled ??
+    ((guildId: string, feature: 'verification' | 'roles' | 'nicknames') =>
+      isGuildFeatureEnabledSafe(guildId, feature));
+  if (await featureEnabled(record.guildId, 'roles')) {
+    try {
+      const roleResult = await (deps.reconcileRoles ?? reconcileGuildRolesForPlayer)(
+        record.guildId,
+        record.discordUserId,
+        { client },
+      );
+      if (roleResult.kind === 'ok' && (roleResult.rolesAdded > 0 || roleResult.rolesRemoved > 0)) {
+        logger.info('Automatic verification auto roles reconciled', {
+          guildId: record.guildId,
+          discordUserId: record.discordUserId,
+          rolesAdded: roleResult.rolesAdded,
+          rolesRemoved: roleResult.rolesRemoved,
+        });
+      }
+    } catch (error) {
+      logger.warn('Automatic verification auto role reconciliation failed', {
         guildId: record.guildId,
         discordUserId: record.discordUserId,
-        rolesAdded: roleResult.rolesAdded,
-        rolesRemoved: roleResult.rolesRemoved,
+        error: error instanceof Error ? error.message : String(error),
       });
     }
-  } catch (error) {
-    logger.warn('Automatic verification auto role reconciliation failed', {
-      guildId: record.guildId,
-      discordUserId: record.discordUserId,
-      error: error instanceof Error ? error.message : String(error),
-    });
   }
 
   // Undefined means a caller-supplied result predates the known-main hint;
   // null means an alt was linked and the existing main must not be renamed.
   if (result.verifiedMain === null) return;
+  if (!(await featureEnabled(record.guildId, 'nicknames'))) return;
   const hint = { playerName: result.playerName, playerTag: result.playerTag };
   try {
     const sync = deps.syncNickname ?? syncNicknameAfterVerification;

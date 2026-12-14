@@ -41,6 +41,7 @@ import {
   setRoleAutomationClient,
 } from './role-automation/index.js';
 import { startVerificationAutoCheckSchedule } from './verification/auto-check.js';
+import { isGuildFeatureEnabledSafe } from './features/index.js';
 
 const logger = createLogger('bot');
 
@@ -120,7 +121,9 @@ function startTrackedSync(captureBoundarySnapshots = false): void {
 /** Refresh configured club-rank roles after a successful sync batch. */
 async function refreshConfiguredClubRolesSafely(): Promise<void> {
   try {
-    const result = await refreshAllConfiguredClubRoles(client);
+    const result = await refreshAllConfiguredClubRoles(client, {
+      guildFilter: (guildId) => isGuildFeatureEnabledSafe(guildId, 'roles'),
+    });
     if (result.guilds > 0 || result.errors > 0) {
       logger.info('Club role refresh after sync', {
         guilds: result.guilds,
@@ -138,7 +141,9 @@ async function refreshConfiguredClubRolesSafely(): Promise<void> {
 /** Reconcile declarative auto roles without affecting the sync outcome. */
 async function refreshAutoRolesSafely(): Promise<void> {
   try {
-    const result = await reconcileAllConfiguredRoles(client);
+    const result = await reconcileAllConfiguredRoles(client, {
+      guildFilter: (guildId) => isGuildFeatureEnabledSafe(guildId, 'roles'),
+    });
     if (result.configuredGuilds > 0 || result.errorCount > 0) {
       logger.info('Auto role reconciliation finished', {
         configuredGuilds: result.configuredGuilds,
@@ -159,7 +164,9 @@ async function refreshAutoRolesSafely(): Promise<void> {
 /** Sync verified-member nicknames without affecting role reconciliation or sync outcomes. */
 async function refreshVerifiedNicknamesSafely(): Promise<void> {
   try {
-    const result = await refreshAllConfiguredNicknames(client);
+    const result = await refreshAllConfiguredNicknames(client, {
+      guildFilter: (guildId) => isGuildFeatureEnabledSafe(guildId, 'nicknames'),
+    });
     if (result.guilds > 0 || result.failures > 0) {
       logger.info('Verified nickname refresh finished', {
         guilds: result.guilds,
@@ -217,6 +224,7 @@ async function postOperatorSyncResult(result: SyncResult): Promise<void> {
 
 /** Edit today's club log in place after a completed scheduled sync. */
 async function refreshDailyClubLogAfterScheduledSync(guildId: string): Promise<void> {
+  if (!(await isGuildFeatureEnabledSafe(guildId, 'club_logs'))) return;
   try {
     await refreshTodayClubLogDigest(guildId);
   } catch (error: unknown) {
@@ -239,6 +247,7 @@ async function resolveGuildOverviewContext(guildId: string): Promise<GuildOvervi
 
 /** Refresh the posted overview as soon as scheduled sync makes snapshots visible. */
 async function refreshOverviewAfterScheduledSync(guildId: string): Promise<void> {
+  if (!(await isGuildFeatureEnabledSafe(guildId, 'club_overview'))) return;
   try {
     const context = await resolveGuildOverviewContext(guildId);
     await refreshOverviewNow(guildId, context);
@@ -252,6 +261,7 @@ async function refreshOverviewAfterScheduledSync(guildId: string): Promise<void>
 
 /** Re-apply nicknames after a club join, leave or transfer so club prefixes follow. */
 async function refreshNicknamesAfterMembershipChanges(guildId: string): Promise<void> {
+  if (!(await isGuildFeatureEnabledSafe(guildId, 'nicknames'))) return;
   try {
     const guild = await client.guilds.fetch(guildId);
     const summary = await refreshGuildNicknames(guild);
@@ -276,6 +286,7 @@ async function executeSync(captureBoundarySnapshots = false): Promise<void> {
     const outcome = await runManagedSync({
       notifierForGuild: (guildId) => createDiscordNotifier({ guildId }),
       captureBoundarySnapshots,
+      guildFilter: (guildId) => isGuildFeatureEnabledSafe(guildId, 'sync'),
     });
     if (outcome.kind === 'overlap') {
       logger.warn('Scheduled sync skipped: a sync run is already in progress');
@@ -497,13 +508,20 @@ client.once('clientReady', async () => {
   const steps: readonly (readonly [string, () => void])[] = [
     ['sync schedule', () => startSyncSchedule()],
     ['club overview schedule', () => {
-      stopOverviewSchedule = startClubOverviewSchedule(resolveGuildOverviewContext);
+      stopOverviewSchedule = startClubOverviewSchedule(
+        resolveGuildOverviewContext,
+        (guildId) => isGuildFeatureEnabledSafe(guildId, 'club_overview'),
+      );
     }],
     ['club log schedule', () => {
-      stopClubLogsSchedule = startClubLogsSchedule();
+      stopClubLogsSchedule = startClubLogsSchedule(
+        (guildId) => isGuildFeatureEnabledSafe(guildId, 'club_logs'),
+      );
     }],
     ['reports schedule', () => {
-      stopReportsSchedule = startReportsSchedule();
+      stopReportsSchedule = startReportsSchedule(
+        (guildId) => isGuildFeatureEnabledSafe(guildId, 'club_reports'),
+      );
     }],
     ['battle retention schedule', () => {
       stopRetentionSchedule = startBattleRawRetentionSchedule();

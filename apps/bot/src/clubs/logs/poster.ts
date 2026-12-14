@@ -93,22 +93,49 @@ async function mapWithConcurrency<T, R>(
 
 let eventPollRunning = false;
 
+/** Optional per-guild switch check applied by schedulers and post-sync follow-ups. */
+export type ClubLogGuildFilter = (guildId: string) => boolean | Promise<boolean>;
+
+async function filterEnabledGuildIds(
+  guildIds: readonly string[],
+  guildFilter: ClubLogGuildFilter | undefined,
+): Promise<string[]> {
+  if (guildFilter === undefined) return [...guildIds];
+  const enabled: string[] = [];
+  for (const guildId of guildIds) {
+    let on = false;
+    try {
+      on = await guildFilter(guildId);
+    } catch {
+      on = false;
+    }
+    if (on) enabled.push(guildId);
+  }
+  return enabled;
+}
+
 /**
  * Post one changes-only embed per subscribed club when new events exist.
  * The guard prevents a manual sync follow-up from overlapping the scheduled
  * poll and posting the same ledger rows twice before either write lands.
  */
-export async function runClubLogsPost(guildIds?: readonly string[]): Promise<void> {
+export async function runClubLogsPost(
+  guildIds?: readonly string[],
+  guildFilter?: ClubLogGuildFilter,
+): Promise<void> {
   if (eventPollRunning) return;
   eventPollRunning = true;
   try {
-    await postClubLogEvents(guildIds);
+    await postClubLogEvents(guildIds, guildFilter);
   } finally {
     eventPollRunning = false;
   }
 }
 
-async function postClubLogEvents(guildIds?: readonly string[]): Promise<void> {
+async function postClubLogEvents(
+  guildIds?: readonly string[],
+  guildFilter?: ClubLogGuildFilter,
+): Promise<void> {
   const token = getBotConfig().token;
   if (token === undefined) return;
 
@@ -119,6 +146,7 @@ async function postClubLogEvents(guildIds?: readonly string[]): Promise<void> {
       guildIds === undefined
         ? configuredGuildIds
         : configuredGuildIds.filter((guildId) => guildIds.includes(guildId));
+    targetGuildIds = await filterEnabledGuildIds(targetGuildIds, guildFilter);
   } catch (error) {
     logger.error('Club logs could not read guild targets', { error: safeError(error, token) });
     return;
@@ -493,7 +521,10 @@ export async function refreshTodayClubLogDigest(
  * Post completed-window trophy digests. Every poll re-derives the same boundary
  * until the ledger records it, so a restart or overlap never reposts a window.
  */
-export async function runClubLogDigests(now: Date = new Date()): Promise<void> {
+export async function runClubLogDigests(
+  now: Date = new Date(),
+  guildFilter?: ClubLogGuildFilter,
+): Promise<void> {
   const token = getBotConfig().token;
   if (token === undefined) return;
 
@@ -511,6 +542,7 @@ export async function runClubLogDigests(now: Date = new Date()): Promise<void> {
     logger.error('Club digests could not read guild targets', { error: safeError(error, token) });
     return;
   }
+  guildIds = await filterEnabledGuildIds(guildIds, guildFilter);
   if (guildIds.length === 0) return;
 
   const rest = new REST({ version: '10' }).setToken(token);
@@ -681,23 +713,23 @@ function readEventIntervalMinutes(): number {
 }
 
 /** Start the in-process club log schedule; returns a stop function for shutdown. */
-export function startClubLogsSchedule(): () => void {
+export function startClubLogsSchedule(guildFilter?: ClubLogGuildFilter): () => void {
   const eventIntervalMs = readEventIntervalMinutes() * 60_000;
   let digestRunning = false;
   const pollDigests = (): void => {
     if (digestRunning) return;
     digestRunning = true;
-    void runClubLogDigests().finally(() => {
+    void runClubLogDigests(new Date(), guildFilter).finally(() => {
       digestRunning = false;
     });
   };
 
   const initialTimer = setTimeout(() => {
-    void runClubLogsPost();
+    void runClubLogsPost(undefined, guildFilter);
     pollDigests();
   }, INITIAL_DELAY_MS);
   const eventTimer = setInterval(() => {
-    void runClubLogsPost();
+    void runClubLogsPost(undefined, guildFilter);
   }, eventIntervalMs);
   const digestTimer = setInterval(pollDigests, DIGEST_POLL_MS);
 

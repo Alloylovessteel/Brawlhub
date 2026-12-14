@@ -55,6 +55,16 @@ import {
 } from '../admin/service';
 import type { AdminActor, GuildSettingsField } from '../admin/types';
 import {
+  FEATURE_FLAGS,
+  countEnabledFeatureFlags,
+  featureFlagDefinition,
+  isFeatureFlagId,
+  loadGuildFeatureFlags,
+  setAllGuildFeatureFlags,
+  setGuildFeatureFlag,
+  type FeatureFlagId,
+} from '../features/index.js';
+import {
   buildConfirmationRow,
   parseConfirmationCustomId,
 } from '../discord/confirmation-components';
@@ -83,7 +93,7 @@ const pendingChanges = new ConfirmationStore<PendingSettingsChange>(
   'settings-change',
 );
 
-type SetupGroup = 'channels' | 'roles' | 'reports' | 'verification' | 'automation';
+type SetupGroup = 'features' | 'channels' | 'roles' | 'reports' | 'verification' | 'automation';
 
 type SetupStep =
   | { kind: 'root' }
@@ -442,11 +452,16 @@ async function loadSetupExtras(guildId: string): Promise<GuildSettingsExtras> {
 }
 
 async function buildSetupRoot(nonce: string, guildId: string) {
-  const [settings, mappings, extras] = await Promise.all([
+  const [settings, mappings, extras, flags] = await Promise.all([
     loadGuildSettings(guildId),
     listGuildRoleMappings(guildId),
     loadSetupExtras(guildId),
+    loadGuildFeatureFlags(guildId).catch(() => null),
   ]);
+  const featureSummary =
+    flags === null
+      ? 'Unavailable (could not read feature flags).'
+      : `${countEnabledFeatureFlags(flags)}/${FEATURE_FLAGS.length} enabled. All modules default to OFF.`;
   const embed = buildSettingsViewEmbed(settings, mappings, extras)
     .setTitle('BrawlHub server setup')
     .setDescription(
@@ -455,6 +470,7 @@ async function buildSetupRoot(nonce: string, guildId: string) {
         mdParagraphs(
           'Configure this Discord server’s BrawlHub integration.',
           'Choose a group below. Every setting is listed with its current value; complex settings show the command that owns them.',
+          `Feature switches: ${featureSummary}`,
         ),
       ),
     );
@@ -463,6 +479,11 @@ async function buildSetupRoot(nonce: string, guildId: string) {
     .setCustomId(setupCustomId(nonce, 'menu'))
     .setPlaceholder('Choose a settings group…')
     .addOptions(
+      {
+        label: 'Features',
+        value: 'group_features',
+        description: 'Turn BrawlHub modules on or off (default: off)',
+      },
       {
         label: 'Channels',
         value: 'group_channels',
@@ -510,7 +531,7 @@ interface SetupGroupOption {
 }
 
 const SETUP_GROUPS: Readonly<
-  Record<SetupGroup, { readonly title: string; readonly description: string; readonly options: readonly SetupGroupOption[] }>
+  Record<Exclude<SetupGroup, 'features'>, { readonly title: string; readonly description: string; readonly options: readonly SetupGroupOption[] }>
 > = {
   channels: {
     title: 'Channel settings',
@@ -570,7 +591,7 @@ const SETUP_GROUPS: Readonly<
   },
 };
 
-function buildGroupView(nonce: string, group: SetupGroup) {
+function buildGroupView(nonce: string, group: Exclude<SetupGroup, 'features'>) {
   const definition = SETUP_GROUPS[group];
   const menu = new StringSelectMenuBuilder()
     .setCustomId(setupCustomId(nonce, `group_menu:${group}`))
@@ -1022,6 +1043,62 @@ function buildClubPrefixModal(nonce: string, clubId: string, current: string | n
 }
 
 /** Shared "open one setting" behavior for the grouped setup menu. */
+function featureStatusLabel(enabled: boolean): string {
+  return enabled ? 'ON' : 'OFF';
+}
+
+async function buildFeaturesView(nonce: string, guildId: string) {
+  const flags = await loadGuildFeatureFlags(guildId);
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLORS.neutral)
+    .setTitle('Feature switches')
+    .setDescription(
+      mdParagraphs(
+        'Every module defaults to **OFF** for new servers. Enable only the modules this server uses.',
+        'Management commands (`/settings`, `/help`) and configuration actions stay available even when a module is off.',
+        `Enabled: **${countEnabledFeatureFlags(flags)}/${FEATURE_FLAGS.length}**`,
+      ),
+    );
+
+  for (const flag of FEATURE_FLAGS) {
+    embed.addFields({
+      name: `${featureStatusLabel(flags[flag.id])} — ${flag.label}`,
+      value: `${flag.description}\nID: \`${flag.id}\``,
+      inline: false,
+    });
+  }
+
+  const menu = new StringSelectMenuBuilder()
+    .setCustomId(setupCustomId(nonce, 'features_menu'))
+    .setPlaceholder('Enable/disable a module…')
+    .addOptions(
+      ...FEATURE_FLAGS.flatMap((flag) => [
+        {
+          label: `${flags[flag.id] ? 'Disable' : 'Enable'} ${flag.label}`,
+          value: `${flags[flag.id] ? 'off' : 'on'}:${flag.id}`,
+          description: flag.description.slice(0, 100),
+        },
+      ]),
+      { label: 'Enable all modules', value: 'all:on', description: 'Turn every module on for this server' },
+      { label: 'Disable all modules', value: 'all:off', description: 'Turn every module off for this server' },
+      { label: 'Back to setup', value: 'back', description: 'Return to the setup menu' },
+    );
+
+  const back = new ButtonBuilder()
+    .setCustomId(setupCustomId(nonce, 'back'))
+    .setLabel('Back to setup')
+    .setStyle(ButtonStyle.Secondary);
+
+  return {
+    embeds: [embed],
+    components: [
+      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu),
+      new ActionRowBuilder<ButtonBuilder>().addComponents(back),
+    ],
+    allowedMentions: { parse: [] as const },
+  };
+}
+
 async function openSetupGroupChoice(
   interaction: CommandComponentInteraction,
   session: SetupSession,
@@ -1526,9 +1603,16 @@ async function handleSetupInteraction(interaction: CommandComponentInteraction):
     }
     if (choice.startsWith('group_')) {
       const group = choice.slice('group_'.length) as SetupGroup;
+      if (group === 'features') {
+        session.step = { kind: 'group', group: 'features' };
+        await interaction.editReply(await buildFeaturesView(parsed.nonce, guildId));
+        return true;
+      }
       if (group in SETUP_GROUPS) {
-        session.step = { kind: 'group', group };
-        await interaction.editReply(buildGroupView(parsed.nonce, group));
+        session.step = { kind: 'group', group: group as Exclude<SetupGroup, 'features'> };
+        await interaction.editReply(
+          buildGroupView(parsed.nonce, group as Exclude<SetupGroup, 'features'>),
+        );
         return true;
       }
     }
@@ -1543,8 +1627,13 @@ async function handleSetupInteraction(interaction: CommandComponentInteraction):
 
   if (action.startsWith('group_menu:') && interaction.isStringSelectMenu()) {
     const group = action.slice('group_menu:'.length) as SetupGroup;
+    if (group === 'features') {
+      session.step = { kind: 'group', group: 'features' };
+      await interaction.editReply(await buildFeaturesView(parsed.nonce, guildId));
+      return true;
+    }
     if (group in SETUP_GROUPS) {
-      session.step = { kind: 'group', group };
+      session.step = { kind: 'group', group: group as Exclude<SetupGroup, 'features'> };
       const choice = interaction.values[0] ?? '';
       await openSetupGroupChoice(interaction, session, parsed.nonce, guildId, choice);
       return true;
@@ -1553,9 +1642,47 @@ async function handleSetupInteraction(interaction: CommandComponentInteraction):
 
   if (action.startsWith('group_back:')) {
     const group = action.slice('group_back:'.length) as SetupGroup;
+    if (group === 'features') {
+      session.step = { kind: 'group', group: 'features' };
+      await interaction.editReply(await buildFeaturesView(parsed.nonce, guildId));
+      return true;
+    }
     if (group in SETUP_GROUPS) {
-      session.step = { kind: 'group', group };
-      await interaction.editReply(buildGroupView(parsed.nonce, group));
+      session.step = { kind: 'group', group: group as Exclude<SetupGroup, 'features'> };
+      await interaction.editReply(
+        buildGroupView(parsed.nonce, group as Exclude<SetupGroup, 'features'>),
+      );
+      return true;
+    }
+  }
+
+  if (action === 'features_menu' && interaction.isStringSelectMenu()) {
+    const choice = interaction.values[0] ?? '';
+    if (choice === 'back') {
+      session.step = { kind: 'root' };
+      await interaction.editReply(await buildSetupRoot(parsed.nonce, guildId));
+      return true;
+    }
+    if (choice === 'all:on' || choice === 'all:off') {
+      const enabled = choice === 'all:on';
+      await setAllGuildFeatureFlags({ guildId, enabled, actor });
+      await interaction.editReply({
+        content: enabled
+          ? `Enabled all ${FEATURE_FLAGS.length} modules for this server.`
+          : `Disabled all ${FEATURE_FLAGS.length} modules for this server.`,
+        ...(await buildFeaturesView(parsed.nonce, guildId)),
+      });
+      return true;
+    }
+    const [mode, featureId] = choice.split(':', 2);
+    if ((mode === 'on' || mode === 'off') && featureId && isFeatureFlagId(featureId)) {
+      await setGuildFeatureFlag({
+        guildId,
+        feature: featureId as FeatureFlagId,
+        enabled: mode === 'on',
+        actor,
+      });
+      await interaction.editReply(await buildFeaturesView(parsed.nonce, guildId));
       return true;
     }
   }

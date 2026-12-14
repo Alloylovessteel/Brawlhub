@@ -15,6 +15,7 @@ import { type SyncResult } from '@brawlhub/sync';
 import { PermissionFlagsBits } from 'discord.js';
 import { asNumber, asString, record, requireOk } from '../clubs/service';
 import { normalizeOverviewFields } from '../clubs/overview/fields';
+import { parseFeatureFlags, type FeatureFlagMap } from '../features/registry';
 import { safeErrorMessage } from '../discord/errors';
 import { StaffServiceError, resolveStaffActor } from '../staff/service';
 import { ensureBotProfileForDiscordUser, resolveProfileId } from '../verification/service.js';
@@ -70,6 +71,9 @@ const AUDIT_DETAIL_KEYS = [
   'membershipEvents',
   'nicknamePrefix',
   'nicknameSyncEnabled',
+  'feature',
+  'enabled',
+  'changedFeatures',
 ] as const;
 
 /** Expected administration failures; raw database errors remain hidden. */
@@ -405,6 +409,7 @@ interface GuildSettingsRow {
   nickname_sync_enabled: boolean | null;
   report_inactivity_days: number | null;
   report_inactivity_channel_id: string | null;
+  feature_flags: FeatureFlagMap | null;
   updated_at: string | null;
 }
 
@@ -415,7 +420,7 @@ async function readGuildSettingsRow(
   const result = await db
     .from('guild_settings')
     .select(
-      'guild_id, announcement_channel_id, verified_role_id, unverified_role_id, overview_channel_id, overview_message_id, overview_fields, report_daily_channel_id, report_weekly_channel_id, report_monthly_channel_id, ranked_role_ids, club_role_ids, verification_channel_id, verification_message_id, verification_log_channel_id, nickname_prefix, nickname_sync_enabled, report_inactivity_days, report_inactivity_channel_id, updated_at',
+      'guild_id, announcement_channel_id, verified_role_id, unverified_role_id, overview_channel_id, overview_message_id, overview_fields, report_daily_channel_id, report_weekly_channel_id, report_monthly_channel_id, ranked_role_ids, club_role_ids, verification_channel_id, verification_message_id, verification_log_channel_id, nickname_prefix, nickname_sync_enabled, report_inactivity_days, report_inactivity_channel_id, feature_flags, updated_at',
     )
     .eq('guild_id', guildId)
     .maybeSingle();
@@ -454,6 +459,7 @@ export async function loadGuildSettings(
     nicknameSyncEnabled: row?.['nickname_sync_enabled'] !== false,
     inactivityDays: asNumber(row?.['report_inactivity_days']),
     inactivityChannelId: asString(row?.['report_inactivity_channel_id']),
+    featureFlags: parseFeatureFlags(row?.['feature_flags']),
     updatedAt: asString(row?.['updated_at']),
   };
 }
@@ -529,6 +535,7 @@ export async function updateGuildSettings(
     nickname_sync_enabled: existing?.['nickname_sync_enabled'] !== false,
     report_inactivity_days: asNumber(existing?.['report_inactivity_days']),
     report_inactivity_channel_id: asString(existing?.['report_inactivity_channel_id']),
+    feature_flags: parseFeatureFlags(existing?.['feature_flags']),
     updated_at: asString(existing?.['updated_at']),
   };
   if (input.field === 'announcementChannelId') next.announcement_channel_id = value;

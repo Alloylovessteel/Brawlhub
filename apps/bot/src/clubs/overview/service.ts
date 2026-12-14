@@ -374,10 +374,12 @@ export async function refreshOverviewNow(
 }
 
 export type GuildOverviewContextResolver = (guildId: string) => Promise<GuildOverviewContext>;
+export type GuildFilter = (guildId: string) => boolean | Promise<boolean>;
 
 /** Refresh the overview in every opted-in guild. Safe to call on a timer. */
 export async function runClubOverviewPost(
   resolveContext: GuildOverviewContextResolver,
+  guildFilter?: GuildFilter,
 ): Promise<void> {
   const token = getBotConfig().token;
   if (token === undefined) {
@@ -391,6 +393,19 @@ export async function runClubOverviewPost(
   } catch (error) {
     logger.error('Club overview could not read guild targets', { error: safeError(error, token) });
     return;
+  }
+  if (guildFilter !== undefined) {
+    const allowed: OverviewTarget[] = [];
+    for (const target of targets) {
+      let enabled = false;
+      try {
+        enabled = await guildFilter(target.guildId);
+      } catch {
+        enabled = false;
+      }
+      if (enabled) allowed.push(target);
+    }
+    targets = allowed;
   }
   if (targets.length === 0) return;
 
@@ -434,13 +449,14 @@ function readOverviewIntervalMinutes(): number {
 /** Start the in-process overview schedule; returns a stop function for shutdown. */
 export function startClubOverviewSchedule(
   resolveContext: GuildOverviewContextResolver,
+  guildFilter?: GuildFilter,
 ): () => void {
   const intervalMs = readOverviewIntervalMinutes() * 60_000;
   const initialTimer = setTimeout(() => {
-    void runClubOverviewPost(resolveContext);
+    void runClubOverviewPost(resolveContext, guildFilter);
   }, OVERVIEW_INITIAL_DELAY_MS);
   const intervalTimer = setInterval(() => {
-    void runClubOverviewPost(resolveContext);
+    void runClubOverviewPost(resolveContext, guildFilter);
   }, intervalMs);
 
   logger.info('Club overview schedule enabled', {
