@@ -69,6 +69,7 @@ export interface VerificationAutoCheckDeps {
   readonly notifyOperator?: typeof notifyVerificationCompleted;
   readonly reconcileRoles?: typeof reconcileGuildRolesForPlayer;
   readonly syncNickname?: typeof syncNicknameAfterVerification;
+  readonly isFeatureEnabled?: (guildId: string, feature: 'verification' | 'roles' | 'nicknames') => Promise<boolean>;
   readonly batchSize?: number;
 }
 
